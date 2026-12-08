@@ -17,6 +17,9 @@ BETA_MAX = np.deg2rad(10.0)      # rad/s, when the profile declares no bias_limi
 INIT_ERROR = 0.25                # init errors: this fraction of the sample noise
 P0_ATTITUDE = 1e-3               # rad, EKF: the warm start is the truth
 
+S_ACC = 0.1                      # adaptive accel trust: half at |a| = 1.1 g
+SIGMA_EXT = 0.5                  # m/s², EKF-adaptive: expected linear accel
+SIGMA_MAG_EXT = 5.0              # µT, EKF-adaptive: expected magnetic error
 
 # ── Profile ─────────────────────────────────────────────────────────────────
 
@@ -73,14 +76,39 @@ def filters(run, profile, cal):
     # Mahony from the gain mapping, eq. (29)
     mahony = dict(k_p = 1 / T_alpha, k_i = 1 / (T_alpha * T_beta),
                   calibration = cal)
+    s_a = sigma(profile, "accelerometer")
+    ekf = dict(gyro_noise = white_density(gyro), bias_noise = drift,
+               mag_noise = s_m / r0, p0_attitude = P0_ATTITUDE,
+               p0_bias = INIT_ERROR * s_g, calibration = cal)
+    madgwick = dict(beta = np.sqrt(3 / 4) * s_g, zeta = np.sqrt(3 / 4) * drift,
+                    calibration = cal)
 
     return {
+        # Ablations ─────────────────────────────────────────────────
         "aacf":                AACF(**aacf),
         "aacf-trust-1":        AACF(**aacf, trust = False),
         "aacf-no-fit":         AACF(**aacf, fit = False),
         "aacf-gate":           AACF(**aacf, bias_gate = True),
         "aacf-gate-no-fit":    AACF(**aacf, bias_gate = True, fit = False),
         "aacf-trust-1-no-fit": AACF(**aacf, trust = False, fit = False),
+        # Mahony ────────────────────────────────────────────────────
+        "mahony":              Mahony(**mahony),
+        "mahony-no-acc":       Mahony(**mahony, use_accel = False),
+        "mahony-no-mag":       Mahony(**mahony, use_mag = False),
+        # Comparison (paper) ────────────────────────────────────────
+        "ekf":                 EKF(**ekf, accel_noise = s_a / g),
+        "madgwick":            Madgwick(**madgwick),
+        "complementary":       Complementary(k = 1 / T_alpha, calibration = cal),
+        "saam":                SAAM(calibration = cal),
+        # Comparison (real usage) ───────────────────────────────────
+        # "Practice" versions: adaptive accelerometer trust
+        "mahony-adaptive":     Mahony(**mahony, s_acc = S_ACC),
+        "madgwick-adaptive":   Madgwick(**madgwick, s_acc = S_ACC),
+        "ekf-adaptive":        EKF(**{**ekf, "mag_noise": np.hypot(s_m, SIGMA_MAG_EXT) / r0},
+                                   accel_noise = np.hypot(s_a, SIGMA_EXT) / g,
+                                   s_acc = S_ACC),
+        "complementary-adaptive": Complementary(k = 1 / T_alpha, s_acc = S_ACC,
+                                                calibration = cal),
     }
 
 
@@ -89,7 +117,7 @@ def filters(run, profile, cal):
 for path in sorted(Path("runs").glob("*/*/seed_*.zip")):
     profile_name, scenario_name, seed = path.parts[-3], path.parts[-2], path.stem
     run = load_run(path)
-    profile = json.loads(Path("profiles", f"{profile_name}.json").read_text())
+    profile = json.loads(Path("studio/profiles", f"{profile_name}.json").read_text())
     cal = calibration(run, profile)
 
     for label, estimator in filters(run, profile, cal).items():
