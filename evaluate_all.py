@@ -19,6 +19,7 @@ P0_ATTITUDE = 1e-3               # rad, EKF: the warm start is the truth
 
 S_ACC = 0.1                      # adaptive accel trust: half at |a| = 1.1 g
 SIGMA_EXT = 0.5                  # m/s², EKF-adaptive: expected linear accel
+SIGMA_MAG_EXT = 5.0              # µT, EKF-adaptive: expected magnetic error
 
 # ── Profile ─────────────────────────────────────────────────────────────────
 
@@ -99,7 +100,8 @@ def filters(run, profile, cal):
         # "Practice" versions: adaptive accelerometer trust
         "mahony-adaptive":     Mahony(**mahony, s_acc = S_ACC),
         "madgwick-adaptive":   Madgwick(**madgwick, s_acc = S_ACC),
-        "ekf-adaptive":        EKF(**ekf, accel_noise = np.hypot(s_a, SIGMA_EXT) / g,
+        "ekf-adaptive":        EKF(**{**ekf, "mag_noise": np.hypot(s_m, SIGMA_MAG_EXT) / r0},
+                                   accel_noise = np.hypot(s_a, SIGMA_EXT) / g,
                                    s_acc = S_ACC),
         "complementary-adaptive": Complementary(k = 1 / T_alpha, s_acc = S_ACC,
                                                 calibration = cal),
