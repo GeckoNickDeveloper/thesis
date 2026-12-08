@@ -1,0 +1,84 @@
+{
+  "schema_version": 1,
+  "name": "military-grade",
+  "version": "1",
+  "config": {
+    "sampling": {
+      "frequency": 200.0,
+      "oversampling": 4,
+      "aliasing": false,
+      "filter_order": 4
+    },
+    "accelerometer": {
+      "noise": {
+        "kind": "white",
+        "density": 0.0002
+      },
+      "bias": [
+        0.002,
+        -0.0015,
+        0.002
+      ],
+      "saturation": 156.9064,
+      "quantisation_bits": 24
+    },
+    "gyroscope": {
+      "noises": [
+        {
+          "kind": "white",
+          "density": 1.5e-05
+        },
+        {
+          "kind": "pink",
+          "density": 5.802380265349538e-07,
+          "f_ref": 1.0,
+          "f_low": 0.001
+        },
+        {
+          "kind": "brown",
+          "density": 6.430041152263375e-09,
+          "f_ref": 1.0,
+          "f_low": 0.001
+        }
+      ],
+      "bias": [
+        2.5e-05,
+        -2e-05,
+        1.5e-05
+      ],
+      "bias_drift": [
+        1e-08,
+        -1e-08,
+        1e-08
+      ],
+      "bias_limit": 0.0001,
+      "saturation": 34.90658503988659,
+      "quantisation_bits": 24
+    },
+    "magnetometer": {
+      "noise": {
+        "kind": "white",
+        "density": 0.01
+      },
+      "soft_iron": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "saturation": 100.0,
+      "quantisation_bits": 24
+    }
+  }
+}

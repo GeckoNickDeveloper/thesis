@@ -1,0 +1,84 @@
+{
+  "schema_version": 1,
+  "name": "consumer-grade",
+  "version": "1",
+  "config": {
+    "sampling": {
+      "frequency": 50.0,
+      "oversampling": 4,
+      "aliasing": false,
+      "filter_order": 4
+    },
+    "accelerometer": {
+      "noise": {
+        "kind": "white",
+        "density": 0.0029
+      },
+      "bias": [
+        0.2,
+        -0.15,
+        0.25
+      ],
+      "saturation": 156.9064,
+      "quantisation_bits": 16
+    },
+    "gyroscope": {
+      "noises": [
+        {
+          "kind": "white",
+          "density": 0.00017
+        },
+        {
+          "kind": "pink",
+          "density": 1.934126755116513e-05,
+          "f_ref": 1.0,
+          "f_low": 0.001
+        },
+        {
+          "kind": "brown",
+          "density": 3.858024691358025e-07,
+          "f_ref": 1.0,
+          "f_low": 0.001
+        }
+      ],
+      "bias": [
+        0.02,
+        -0.015,
+        0.01
+      ],
+      "bias_drift": [
+        2e-05,
+        -1e-05,
+        1.5e-05
+      ],
+      "bias_limit": 0.05,
+      "saturation": 34.90658503988659,
+      "quantisation_bits": 16
+    },
+    "magnetometer": {
+      "noise": {
+        "kind": "white",
+        "density": 0.08
+      },
+      "soft_iron": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "saturation": 1600.0,
+      "quantisation_bits": 16
+    }
+  }
+}
