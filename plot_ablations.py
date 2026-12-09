@@ -1,256 +1,370 @@
-"""AACF ablation plots -> plots/ablations/.
+"""AACF ablation plots -> plots/ablations/, one panel per file.
 
-    default.pdf                      which variant should be the default
-    summary_<profile>.pdf            blind / corrected RMS, every scenario
-    <profile>/<scenario>/errors.pdf  blind and corrected error over time
-    <profile>/<scenario>/roll.pdf, pitch.pdf, yaw.pdf   (no title)
-    <profile>/<scenario>/trust.pdf   trust, its two checks, aacf vs trust = 1
-    <profile>/<scenario>/hard_iron.pdf   offset fit vs the true offset
-    <profile>/<scenario>/gate.pdf    offset confidence and bias error
+    default-<metric>.pdf                        which variant should be the default
+    summary-<blind-axis|corrected-axes>_<profile>.pdf    RMS per scenario
+    <profile>/<scenario>/
+        blind-axis_<fit|no-fit>.pdf             error over time
+        corrected-axes_<fit|no-fit>.pdf
+        roll_<…>.pdf, pitch_<…>.pdf, yaw_<…>.pdf   (no title)
+        confidence_<fit|no-fit>.pdf             offset confidence kappa
+        bias-error_<fit|no-fit>.pdf             gate vs no gate
+        offset-error.pdf                        |fitted - true offset|
+        trust.pdf, relative-error.pdf           1 s moving median over faint raw
+        exact_trust.pdf, exact_relative-error.pdf   raw only
+        total-error.pdf                         AACF vs tau = 1
 
-Time series use each pair's median seed (by aacf total RMS); grey bands are
-the dipole windows. Variants: hue = mode, line style / marker fill = fit.
+Alternatives that change ONE thing, to compare:
+    _seeds      mean over all seeds with a ±1 std band (instead of one run)
+    _wide-mask  roll/pitch/yaw only: also hide |true pitch| > WIDE_MASK
+Single runs use each pair's median seed (by aacf total RMS).
 """
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.lines import Line2D
+from matplotlib.ticker import NullLocator
 
-from plot_kit import (AQUA, BLUE, INK, MUTED, ORANGE, PROFILES, SCENARIOS,
-                      WIDTH, diagnostics, median_seed, report, run, save,
-                      seeds, series, shade, start, thin)
+from plot_kit import (COLORS, PROFILES, SCENARIOS, STYLE, WIDTH, diagnostics,
+                      disturbances, draw, legend, marker, median_seed, name,
+                      report, save, seeds, series, smooth, stack, thin,
+                      true_offset, true_pitch)
 
 OUT = "ablations"
-VARIANTS = {                        # label: (colour, line style)
-    "aacf":                (BLUE, "-"),
-    "aacf-no-fit":         (BLUE, "--"),
-    "aacf-trust-1":        (ORANGE, "-"),
-    "aacf-trust-1-no-fit": (ORANGE, "--"),
-    "aacf-gate":           (AQUA, "-"),
-    "aacf-gate-no-fit":    (AQUA, "--"),
-}
-METRICS = {"total": "total", "blind": "blind_axis", "corrected": "corrected_axes"}
+GROUPS = {"fit": ["aacf", "aacf-trust-1", "aacf-gate"],
+          "no-fit": ["aacf-no-fit", "aacf-trust-1-no-fit", "aacf-gate-no-fit"]}
+GATES = {"fit": ["aacf", "aacf-gate"], "no-fit": ["aacf-no-fit", "aacf-gate-no-fit"]}
+VARIANTS = ["aacf", "aacf-no-fit", "aacf-trust-1", "aacf-trust-1-no-fit",
+            "aacf-gate", "aacf-gate-no-fit"]
+METRICS = {"Total": "total", "Blind Axis": "blind_axis", "Corrected Axes": "corrected_axes"}
+ALTERNATIVES = {"": {}, "_seeds": {"spread": True}}
+WIDE_MASK = 75.0                    # deg of |pitch| hidden by the _wide-mask plots
+TIME = "Time Since Start (s)"
+HEIGHT = 2.2                        # in, one time-series panel
 DEG = np.degrees
 
 
-def legend(fig, labels = VARIANTS, columns = 3):
-    handles = [Line2D([], [], color = VARIANTS[k][0], ls = VARIANTS[k][1]) for k in labels]
-    fig.legend(handles, labels, loc = "lower center", ncol = columns,
-               bbox_to_anchor = (0.5, 1.0))
+def present(labels, profile, scenario, seed):
+    """The labels that have a result for this run."""
+    return [k for k in labels if seed in seeds(k, profile, scenario)]
 
 
-def available(profile, scenario):
-    """Variants with results for this pair, and the seeds they all share."""
-    labels = [k for k in VARIANTS if seeds(k, profile, scenario)]
-    common = set.intersection(*(set(seeds(k, profile, scenario)) for k in labels))
-    return labels, sorted(common)
+def windows(profile, scenario, seed):
+    return series("aacf", profile, scenario, seed, "dipole_windows")
+
+
+def slug(text):
+    return text.lower().replace(" ", "-")
+
+
+def finish(fig, parts, labels = (), entries = (), dots = False):
+    fig.tight_layout()
+    legend(fig, labels, entries, dots)
+    save(fig, OUT, *parts)
+
+
+def timeseries(profile, scenario, seed, labels, fetch, ylabel, out,
+               spread = False, zero = False, bottom = None, top = None):
+    """One panel: fetch(seed, label) for each filter, over time."""
+    labels = present(labels, profile, scenario, seed)
+    t = series("aacf", profile, scenario, seed, "t")
+    fig, ax = plt.subplots(figsize = (WIDTH, HEIGHT))
+    for label in labels:
+        y = (np.array([fetch(k, label) for k in seeds(label, profile, scenario)])
+             if spread else fetch(seed, label))
+        draw(ax, t, y, label)
+    disturbances(ax, windows(profile, scenario, seed))
+    if zero:
+        ax.axhline(0, color = COLORS["zero"], lw = 0.6)
+    ax.set_ylim(bottom, top)
+    ax.set_ylabel(ylabel)
+    ax.set_xlabel(TIME)
+    finish(fig, (profile, scenario, out), labels)
 
 
 # ── Deciding the default ────────────────────────────────────────────────────
 
-def plot_default(profiles):
-    """Each variant's RMS divided by aacf's on the same run, all scenarios and
-    seeds: below 1 the variant is better. Text: share of runs it wins."""
-    others = [k for k in VARIANTS if k != "aacf"]
-    fig, axes = plt.subplots(len(profiles), 3, figsize = (WIDTH, 2.1 * len(profiles)),
-                             sharey = True, squeeze = False)
-    for row, profile in zip(axes, profiles):
-        for ax, (name, key) in zip(row, METRICS.items()):
-            ratios = []
-            for label in others:
-                r = []
-                for scenario in SCENARIOS:
-                    for s in set(seeds("aacf", profile, scenario)) & set(seeds(label, profile, scenario)):
-                        r.append(report(label, profile, scenario, s)[key]["rms"]
-                                 / report("aacf", profile, scenario, s)[key]["rms"])
-                ratios.append(np.log2(r) if r else np.array([np.nan]))
-            x = np.arange(len(others))
-            parts = ax.violinplot([v[np.isfinite(v)] if np.isfinite(v).any() else [0.0]
-                                   for v in ratios], x, widths = 0.8,
-                                  showextrema = False, showmedians = True)
-            for body, label in zip(parts["bodies"], others):
-                body.set_facecolor(VARIANTS[label][0])
-                body.set_edgecolor(VARIANTS[label][0])
-                body.set_alpha(0.35)
-            parts["cmedians"].set_color(INK)
-            rng = np.random.default_rng(0)
-            for i, (v, label) in enumerate(zip(ratios, others)):
-                ax.plot(i + rng.uniform(-0.12, 0.12, v.size), v, ".", ms = 2.5,
-                        color = VARIANTS[label][0], alpha = 0.7)
-                if np.isfinite(v).any():
-                    ax.annotate(f"{np.mean(v < 0):.0%}", (i, 1), xycoords = ("data", "axes fraction"),
-                                ha = "center", va = "bottom", fontsize = 6.5, color = MUTED)
-            ax.axhline(0, color = INK, lw = 0.8)
-            ax.set_xticks(x, [k.removeprefix("aacf-") for k in others], rotation = 30, ha = "right")
-        row[0].set_ylabel(f"{profile}\nRMS ÷ RMS of aacf")
-    for ax, name in zip(axes[-1], METRICS):
-        ax.set_xlabel(f"{name} error")
-    top = max(1, int(np.ceil(np.nanmax(np.abs(axes[0, 0].get_ylim())))))
-    ticks = np.arange(-top, top + 1, 1 if top <= 3 else 2)
-    axes[0, 0].set_yticks(ticks, [f"×{2.0 ** t:g}" if t >= 0 else f"÷{2.0 ** -t:g}" for t in ticks])
-    fig.tight_layout()
-    save(fig, OUT, "default")
+def shared_seeds(labels, profile, scenarios = SCENARIOS):
+    """Seeds every label has a result for, on every scenario."""
+    return sorted(set.intersection(*(set(seeds(k, profile, s)) for k in labels for s in scenarios)))
 
 
-# ── Per profile: all scenarios at a glance ──────────────────────────────────
-
-def plot_summary(profile):
-    """Blind / corrected RMS per scenario: seeds as small dots, mean as a
-    large marker (hollow = no fit)."""
-    labels = list(VARIANTS)
-    fig, axes = plt.subplots(1, 2, figsize = (WIDTH, 2.6))
-    for ax, name in zip(axes, ("blind", "corrected")):
-        for i, scenario in enumerate(SCENARIOS):
-            for j, label in enumerate(labels):
-                found = seeds(label, profile, scenario)
-                if not found:
-                    continue
-                values = [report(label, profile, scenario, s)[METRICS[name]]["rms"] for s in found]
-                colour, style = VARIANTS[label]
-                x = i + (j - (len(labels) - 1) / 2) * 0.12
-                ax.plot([x] * len(values), values, ".", ms = 2.5, color = colour, alpha = 0.5)
-                ax.plot(x, np.mean(values), "o", ms = 4.5, mec = colour, mew = 1.0,
-                        mfc = colour if style == "-" else "white")
-        ax.set_xticks(range(len(SCENARIOS)),
-                      [s.replace("-disturbed", "\n+ magnets") for s in SCENARIOS],
-                      rotation = 30, ha = "right")
-        ax.set_ylabel(f"{name} RMS (°)")
-        ax.set_ylim(bottom = 0)
-    handles = [Line2D([], [], ls = "", marker = "o", ms = 4.5, mec = VARIANTS[k][0],
-                      mfc = VARIANTS[k][0] if VARIANTS[k][1] == "-" else "white")
-               for k in labels]
-    fig.legend(handles, labels, loc = "lower center", ncol = 3, bbox_to_anchor = (0.5, 1.0))
-    fig.tight_layout()
-    save(fig, OUT, f"summary_{profile}")
+def plot_default(profiles, metric):
+    """The summary's layout with profiles on the x axis: each variant's RMS
+    averaged over all scenarios; dot = mean over seeds, whisker = min-max
+    over seeds; hollow = no fit."""
+    key = METRICS[metric]
+    fig, ax = plt.subplots(figsize = (WIDTH, 2.4))
+    offsets = (np.arange(len(VARIANTS)) - (len(VARIANTS) - 1) / 2) * 0.13
+    for i, profile in enumerate(profiles):
+        for dx, label in zip(offsets, VARIANTS):
+            v = [np.mean([report(label, profile, s, n)[key]["rms"] for s in SCENARIOS])
+                 for n in shared_seeds([label], profile)]
+            if not v:
+                continue
+            ax.plot([i + dx] * 2, [min(v), max(v)], color = STYLE[label]["color"], lw = 1.2)
+            ax.plot(i + dx, np.mean(v), ls = "", **marker(label))
+    for i in range(len(profiles) - 1):
+        ax.axvline(i + 0.5, color = COLORS["axis"], lw = 0.5, alpha = 0.4)
+    ax.grid(axis = "x", visible = False)
+    ax.set_ylabel(f"Mean {metric} RMS (°)")
+    ax.set_ylim(bottom = 0)
+    ax.set_xticks(range(len(profiles)), [PROFILES[p] for p in profiles])
+    finish(fig, (f"default-{slug(metric)}",), VARIANTS, dots = True)
 
 
-# ── Per profile and scenario: one representative run ───────────────────────
+def mean_rms(profile, key):
+    """Each variant's RMS per scenario, averaged over the seeds all six
+    share: {label: [RMS per scenario]}."""
+    out = {k: [] for k in VARIANTS}
+    for s in SCENARIOS:
+        found = shared_seeds(VARIANTS, profile, [s])
+        for k in VARIANTS:
+            out[k].append(np.mean([report(k, profile, s, n)[key]["rms"] for n in found])
+                          if found else np.nan)
+    return out
 
-def plot_errors(profile, scenario, seed, labels):
-    fig, axes = plt.subplots(2, 1, figsize = (WIDTH, 3.6), sharex = True)
+
+def mean_ranks(profile, key):
+    """Each variant's rank among all six (1 = lowest RMS) per scenario,
+    averaged over the shared seeds: {label: [rank per scenario]}."""
+    out = {k: [] for k in VARIANTS}
+    for s in SCENARIOS:
+        found = shared_seeds(VARIANTS, profile, [s])
+        total = np.zeros(len(VARIANTS))
+        for n in found:
+            rms = [report(k, profile, s, n)[key]["rms"] for k in VARIANTS]
+            total += np.argsort(np.argsort(rms)) + 1
+        for k, r in zip(VARIANTS, total / len(found) if found else [np.nan] * len(VARIANTS)):
+            out[k].append(r)
+    return out
+
+
+def hexagon(radius, labels, rings, ring_texts, scale, parts):
+    """Hand-drawn hexagonal radar: one spoke per scenario (clockwise from the
+    top), radius[label] per scenario, rings[-1] = the rim = best. The scale
+    is written top-left."""
+    rim, k = rings[-1], len(SCENARIOS)
+    angles = np.pi / 2 - 2 * np.pi * np.arange(k) / k
+    spoke = np.c_[np.cos(angles), np.sin(angles)]                 # unit vector per scenario
+    close = lambda points: np.vstack([points, points[:1]])
+    fig, ax = plt.subplots(figsize = (0.6 * WIDTH, 0.6 * WIDTH))
+    ax.set_aspect("equal")
+    ax.axis("off")
+    for r, text in zip(rings, ring_texts):                        # hexagonal rings
+        outer = r == rim
+        ax.plot(*close(spoke * r).T, color = COLORS["axis"] if outer else COLORS["grid"],
+                lw = 0.8 if outer else 0.6, zorder = 0)
+        ax.text(-0.025 * rim, r, text, fontsize = 6.5, color = COLORS["axis"],
+                ha = "right", va = "center")
+    for u in spoke:                                               # spokes
+        ax.plot(*np.c_[[0, 0], u * rim], color = COLORS["grid"], lw = 0.6, zorder = 0)
+    for u, text in zip(spoke, SCENARIOS.values()):                # scenario names
+        x, y = u * rim * 1.12
+        ax.text(x, y, text, fontsize = 7,
+                ha = "center" if abs(x) < 0.1 * rim else ("left" if x > 0 else "right"),
+                va = "bottom" if y > 0.5 * rim else ("top" if y < -0.5 * rim else "center"))
     for label in labels:
-        s = series(label, profile, scenario, seed)
-        colour, style = VARIANTS[label]
-        for ax, name in zip(axes, ("blind", "corrected")):
-            y = np.unwrap(s[name]) if name == "blind" else s[name]   # no ±180° jumps
-            t, y = thin(s["t"], DEG(y))
-            ax.plot(t, y, color = colour, ls = style)
-    for ax, name in zip(axes, ("blind axis (°)", "corrected axes (°)")):
-        shade(ax, s["windows"].get("dipole", []))
-        ax.set_ylabel(name)
-    axes[0].axhline(0, color = MUTED, lw = 0.6)
-    axes[1].set_xlabel("time since start (s)")
-    legend(fig, labels)
+        points = close(spoke * np.asarray(radius[label])[:, None])
+        ax.plot(*points.T, color = STYLE[label]["color"], ls = STYLE[label]["ls"], lw = 1.2,
+                marker = "o", ms = 3)
+        ax.fill(*points.T, color = STYLE[label]["color"], alpha = 0.08, lw = 0)
+    ax.text(-1.42 * rim, 1.32 * rim, scale, fontsize = 7, ha = "left", va = "top")
+    ax.set_xlim(-1.42 * rim, 1.42 * rim)
+    ax.set_ylim(-1.2 * rim, 1.32 * rim)
+    finish(fig, parts, labels)
+
+
+def plot_radar_rank(profile, metric, group):
+    """Radius = rank among all six variants (outer ring = 1st = lowest RMS)."""
+    ranks, n = mean_ranks(profile, METRICS[metric]), len(VARIANTS)
+    ordinal = {1: "1st", 2: "2nd", 3: "3rd"}
+    hexagon({k: n + 1 - np.array(ranks[k]) for k in GROUPS[group]}, GROUPS[group],
+            range(1, n + 1), [ordinal.get(n + 1 - r, f"{n + 1 - r}th") for r in range(1, n + 1)],
+            f"{metric} RMS:\nrank among the {n} variants\n(1st = lowest)",
+            (f"radar-rank-{slug(metric)}_{group}_{profile}",))
+
+
+def plot_radar_score(profile, metric, group):
+    """Radius = best RMS on the scenario ÷ the variant's own RMS, in (0, 1]
+    (outer ring = 1 = best; 0.5 = twice the best's error)."""
+    rms = mean_rms(profile, METRICS[metric])
+    best = np.nanmin([rms[k] for k in VARIANTS], axis = 0)
+    rings = np.linspace(0.2, 1.0, 5)
+    hexagon({k: best / np.array(rms[k]) for k in GROUPS[group]}, GROUPS[group],
+            rings, [f"{r:.1f}" for r in rings],
+            f"{metric} RMS:\nbest ÷ own\n(1 = best)",
+            (f"radar-score-{slug(metric)}_{group}_{profile}",))
+
+
+def plot_pareto(profile):
+    """Blind vs corrected RMS, each averaged over all scenarios: dot = mean
+    over seeds, whiskers = min-max over seeds, hollow = no fit; lower-left is
+    better. The dashed line joins the Pareto front: the variants that no
+    other variant beats on both errors at once."""
+    fig, ax = plt.subplots(figsize = (WIDTH, 0.45 * WIDTH))
+    points = {}
+    for label in VARIANTS:
+        found = shared_seeds([label], profile)
+        if not found:
+            continue
+        blind, corrected = ([np.mean([report(label, profile, s, n)[key]["rms"] for s in SCENARIOS])
+                             for n in found] for key in ("blind_axis", "corrected_axes"))
+        x, y = np.mean(blind), np.mean(corrected)
+        colour = STYLE[label]["color"]
+        ax.plot([min(blind), max(blind)], [y, y], color = colour, lw = 1.0)
+        ax.plot([x, x], [min(corrected), max(corrected)], color = colour, lw = 1.0)
+        ax.plot(x, y, ls = "", **marker(label, 6))
+        points[label] = (x, y)
+    front = sorted(p for p in points.values()
+                   if not any(q[0] <= p[0] and q[1] <= p[1] and q != p for q in points.values()))
+    ring = dict(color = COLORS["reference"], ls = "--", lw = 0.8, marker = "o", ms = 11,
+                mfc = "none", mew = 0.8)
+    ax.plot(*zip(*front), zorder = 0, **ring)                    # front, ringed
+    top = np.max(list(points.values()), axis = 0)
+    ax.set_xlim(0, top[0] * 1.08)
+    ax.set_ylim(0, top[1] * 1.12)
+    ax.text(0.01, 0.03, "↙ Better", transform = ax.transAxes, color = COLORS["axis"])
+    ax.set_xlabel("Blind Axis RMS (°)")
+    ax.set_ylabel("Corrected Axes RMS (°)")
+    front_key = (Line2D([], [], **{**ring, "ms": 8}), "Pareto front")
     fig.tight_layout()
-    save(fig, OUT, profile, scenario, "errors")
+    legend(fig, VARIANTS, [front_key], dots = True, columns = 4)
+    save(fig, OUT, f"pareto_{profile}")
 
 
-def plot_euler(profile, scenario, seed, labels):
-    """One figure per axis, no title; samples near gimbal lock left out."""
-    for column, axis in enumerate(("roll", "pitch", "yaw")):
-        fig, ax = plt.subplots(figsize = (WIDTH, 2.0))
-        for label in labels:
-            s = series(label, profile, scenario, seed)
-            error = DEG(s["euler"][:, column]).copy()
-            error[s["gimbal"].astype(bool)] = np.nan
-            t, y = thin(s["t"], error)
-            ax.plot(t, y, color = VARIANTS[label][0], ls = VARIANTS[label][1])
-        shade(ax, s["windows"].get("dipole", []))
-        ax.axhline(0, color = MUTED, lw = 0.6)
-        ax.set_ylabel(f"{axis} error (°)")
-        ax.set_xlabel("time since start (s)")
-        legend(fig, labels)
-        fig.tight_layout()
-        save(fig, OUT, profile, scenario, axis)
+# ── Per profile: every scenario at a glance ─────────────────────────────────
+
+def plot_summary(profile, metric):
+    """Mean RMS over seeds (hollow = no fit) with a min-max whisker."""
+    fig, ax = plt.subplots(figsize = (WIDTH, 2.4))
+    offsets = (np.arange(len(VARIANTS)) - (len(VARIANTS) - 1) / 2) * 0.13
+    for i, scenario in enumerate(SCENARIOS):
+        for dx, label in zip(offsets, VARIANTS):
+            v = [report(label, profile, scenario, s)[METRICS[metric]]["rms"]
+                 for s in seeds(label, profile, scenario)]
+            if not v:
+                continue
+            ax.plot([i + dx] * 2, [min(v), max(v)], color = STYLE[label]["color"], lw = 1.2)
+            ax.plot(i + dx, np.mean(v), ls = "", **marker(label))
+    for i in range(len(SCENARIOS) - 1):
+        ax.axvline(i + 0.5, color = COLORS["axis"], lw = 0.5, alpha = 0.4)
+    ax.grid(axis = "x", visible = False)
+    ax.set_ylabel(f"{metric} RMS (°)")
+    ax.set_ylim(bottom = 0)
+    ax.set_xticks(range(len(SCENARIOS)), SCENARIOS.values())
+    finish(fig, (f"summary-{slug(metric)}_{profile}",), VARIANTS, dots = True)
+
+
+# ── Per profile and scenario ────────────────────────────────────────────────
+
+def plot_errors(profile, scenario, seed, group, suffix, spread = False):
+    blind = lambda k, l: DEG(np.unwrap(series(l, profile, scenario, k, "blind")))
+    corrected = lambda k, l: DEG(series(l, profile, scenario, k, "corrected"))
+    timeseries(profile, scenario, seed, GROUPS[group], blind, "Blind Axis (°)",
+               f"blind-axis_{group}{suffix}", spread, zero = True)
+    timeseries(profile, scenario, seed, GROUPS[group], corrected, "Corrected Axes (°)",
+               f"corrected-axes_{group}{suffix}", spread, bottom = 0)
+
+
+def plot_euler(profile, scenario, seed, group, suffix, spread = False, wide = False):
+    """One file per axis, no title; samples near gimbal lock left out."""
+    for column, axis in enumerate(("Roll", "Pitch", "Yaw")):
+        def fetch(k, label, column = column):
+            error = DEG(series(label, profile, scenario, k, "euler")[:, column])
+            hidden = series(label, profile, scenario, k, "gimbal").astype(bool)
+            if wide:
+                hidden |= np.abs(true_pitch(profile, scenario, k)) > np.radians(WIDE_MASK)
+            return np.where(hidden, np.nan, error)
+        timeseries(profile, scenario, seed, GROUPS[group], fetch, f"{axis} Error (°)",
+                   f"{axis.lower()}_{group}{suffix}", spread, zero = True)
+
+
+def plot_gate(profile, scenario, seed, group, suffix, spread = False):
+    """Offset confidence kappa (gated variant), and the bias error, gate vs none."""
+    kappa = lambda k, l: diagnostics(l, profile, scenario, k)["kappa"]
+    bias = lambda k, l: DEG(np.linalg.norm(series(l, profile, scenario, k, "bias_error"), axis = 1))
+    gated = [k for k in GATES[group] if "gate" in k]
+    timeseries(profile, scenario, seed, gated, kappa, r"Confidence $\kappa$",
+               f"confidence_{group}{suffix}", spread, bottom = 0, top = 1.05)
+    timeseries(profile, scenario, seed, GATES[group], bias, "Bias Error (°/s)",
+               f"bias-error_{group}{suffix}", spread, bottom = 0)
+
+
+def plot_offset_error(profile, scenario, seed, suffix, spread = False):
+    """|fitted - true offset| (µT): what the hard-iron fit buys."""
+    error = lambda k, l: np.linalg.norm(
+        diagnostics(l, profile, scenario, k)["c_hat"] - true_offset(profile, scenario, k), axis = 1)
+    timeseries(profile, scenario, seed, ["aacf", "aacf-no-fit"], error, "Offset Error (µT)",
+               f"offset-error{suffix}", spread, bottom = 0)
 
 
 def plot_trust(profile, scenario, seed):
-    """Trust tau, the two checks against their tolerances, and what trust buys."""
+    """Trust tau and its two checks (smoothed, and exact_*: raw), and the
+    total error with and without trust."""
     d = diagnostics("aacf", profile, scenario, seed)
     params = report("aacf", profile, scenario, seed)["params"]
-    windows = series("aacf", profile, scenario, seed)["windows"].get("dipole", [])
-    fig, axes = plt.subplots(3, 1, figsize = (WIDTH, 4.6), sharex = True)
-    axes[0].plot(*thin(d["t"], d["tau"]), color = BLUE)
-    axes[0].set_ylabel("trust τ")
-    axes[0].set_ylim(0, 1.05)
-    for key, tolerance, colour in (("e_cons", params["s_cons"], BLUE),
-                                   ("e_mag", params["s_mag"], ORANGE)):
-        axes[1].plot(*thin(d["t"], d[key]), color = colour, label = key)
-        axes[1].axhline(tolerance, color = colour, ls = ":", lw = 0.8)
-    axes[1].set_yscale("log")
-    axes[1].set_ylabel("relative error")
-    axes[1].legend(loc = "lower right", ncol = 2, bbox_to_anchor = (1.0, 1.0))
-    for label in ("aacf", "aacf-trust-1"):
-        s = series(label, profile, scenario, seed)
-        axes[2].plot(*thin(s["t"], DEG(s["total"])), color = VARIANTS[label][0], label = label)
-    axes[2].set_ylabel("total error (°)")
-    axes[2].legend(loc = "upper left", ncol = 2)
-    axes[2].set_xlabel("time since start (s)")
-    for ax in axes:
-        shade(ax, windows)
-    fig.tight_layout()
-    save(fig, OUT, profile, scenario, "trust")
+    second = round(1.0 / (d["t"][1] - d["t"][0]))                # samples in 1 s
+    checks = (("e_cons", params["s_cons"], r"$e_{\mathrm{cons}}$", r"$s_{\mathrm{cons}}$"),
+              ("e_mag", params["s_mag"], r"$e_{\mathrm{mag}}$", r"$s_{\mathrm{mag}}$"))
 
+    def trace(ax, y, colour, smoothed):
+        if smoothed:
+            ax.plot(*thin(d["t"], y), color = colour, alpha = 0.25, lw = 0.6)
+            y = smooth(y, second)
+        ax.plot(*thin(d["t"], y), color = colour)
 
-def plot_hard_iron(profile, scenario, seed, labels):
-    """The fitted offset vs the true one (W h, soft-iron-corrected, µT)."""
-    arrays = run(profile, scenario, seed).arrays
-    W = np.array(report("aacf", profile, scenario, seed)["params"]["W"])
-    fig, axes = plt.subplots(3, 1, figsize = (WIDTH, 4.2), sharex = True)
-    fitted = [k for k in labels if "no-fit" not in k]
-    for label, width in zip(fitted, (2.4, 1.5, 0.8)):          # identical fits
-        d = diagnostics(label, profile, scenario, seed)        # stay visible
-        for i, ax in enumerate(axes):
-            ax.plot(*thin(d["t"], d["c_hat"][:, i]), color = VARIANTS[label][0],
-                    lw = width, label = label)
-    t = d["t"] + start("aacf", profile, scenario, seed)
-    if "hard_iron" in arrays:
-        h = arrays["hard_iron"]
-        true = W @ np.array([np.interp(t, arrays["t_reference"], h[:, i]) for i in range(3)])
-    else:
-        true = np.zeros((3, t.size))
-    for i, (ax, axis) in enumerate(zip(axes, "xyz")):
-        ax.plot(*thin(d["t"], true[i]), color = INK, lw = 1.6, alpha = 0.35, label = "true", zorder = 1)
-        ax.set_ylabel(f"offset {axis} (µT)")
-    axes[0].legend(loc = "lower center", ncol = 4, bbox_to_anchor = (0.5, 1.0))
-    axes[2].set_xlabel("time since start (s)")
-    fig.tight_layout()
-    save(fig, OUT, profile, scenario, "hard_iron")
+    for prefix, smoothed in (("", True), ("exact_", False)):
+        fig, ax = plt.subplots(figsize = (WIDTH, HEIGHT))
+        trace(ax, d["tau"], COLORS["tau"], smoothed)
+        disturbances(ax, windows(profile, scenario, seed))
+        ax.set_ylim(0, 1.05)
+        ax.set_ylabel(r"Trust $\tau$")
+        ax.set_xlabel(TIME)
+        finish(fig, (profile, scenario, f"{prefix}trust"))
 
+        fig, ax = plt.subplots(figsize = (WIDTH, HEIGHT))
+        entries = []
+        for key, tolerance, check, limit in checks:
+            trace(ax, d[key], COLORS[key], smoothed)
+            ax.axhline(tolerance, color = COLORS[key], ls = ":", lw = 0.8)
+            entries += [(Line2D([], [], color = COLORS[key]), check),
+                        (Line2D([], [], color = COLORS[key], ls = ":", lw = 0.8), limit)]
+        disturbances(ax, windows(profile, scenario, seed))
+        ax.set_yscale("log")
+        ax.set_ylabel("Relative Error")
+        ax.set_xlabel(TIME)
+        finish(fig, (profile, scenario, f"{prefix}relative-error"), entries = entries)
 
-def plot_gate(profile, scenario, seed, labels):
-    """Offset confidence kappa, and the bias error it is meant to reduce."""
-    gated = [k for k in labels if "gate" in k]
-    compare = [k for k in ("aacf", "aacf-no-fit", *gated) if k in labels]
-    fig, axes = plt.subplots(2, 1, figsize = (WIDTH, 3.4), sharex = True)
-    for label in gated:
-        d = diagnostics(label, profile, scenario, seed)
-        axes[0].plot(*thin(d["t"], d["kappa"]), color = VARIANTS[label][0], ls = VARIANTS[label][1])
-    axes[0].set_ylabel("confidence κ")
-    axes[0].set_ylim(0, 1.05)
-    for label in compare:
-        s = series(label, profile, scenario, seed)
-        error = DEG(np.linalg.norm(s["bias_error"], axis = 1))
-        axes[1].plot(*thin(s["t"], error), color = VARIANTS[label][0], ls = VARIANTS[label][1])
-    axes[1].set_ylabel("bias error (°/s)")
-    axes[1].set_xlabel("time since start (s)")
-    legend(fig, compare, columns = len(compare))
-    fig.tight_layout()
-    save(fig, OUT, profile, scenario, "gate")
+    total = lambda k, l: DEG(series(l, profile, scenario, k, "total"))
+    timeseries(profile, scenario, seed, ["aacf", "aacf-trust-1"], total, "Total Error (°)",
+               "total-error", bottom = 0)
 
 
 # ── Main ────────────────────────────────────────────────────────────────────
 
 profiles = [p for p in PROFILES if any(seeds("aacf", p, s) for s in SCENARIOS)]
 for profile in profiles:
-    plot_summary(profile)
+    for metric in ("Blind Axis", "Corrected Axes"):
+        plot_summary(profile, metric)
     for scenario in SCENARIOS:
-        labels, common = available(profile, scenario)
-        if "aacf" not in labels or not common:
+        if not seeds("aacf", profile, scenario):
             continue
         seed = median_seed(profile, scenario)
-        plot_errors(profile, scenario, seed, labels)
-        plot_euler(profile, scenario, seed, labels)
+        for suffix, options in ALTERNATIVES.items():
+            for group in GROUPS:
+                plot_errors(profile, scenario, seed, group, suffix, **options)
+                plot_euler(profile, scenario, seed, group, suffix, **options)
+                plot_gate(profile, scenario, seed, group, suffix, **options)
+            plot_offset_error(profile, scenario, seed, suffix, **options)
+        for group in GROUPS:
+            plot_euler(profile, scenario, seed, group, "_wide-mask", wide = True)
         plot_trust(profile, scenario, seed)
-        plot_hard_iron(profile, scenario, seed, labels)
-        plot_gate(profile, scenario, seed, labels)
-plot_default(profiles)
+        series.cache_clear()
+        diagnostics.cache_clear()
+
+for metric in METRICS:
+    plot_default(profiles, metric)
+    for profile in profiles:
+        plot_pareto(profile)
+        for group in GROUPS:
+            plot_radar_rank(profile, metric, group)
+            plot_radar_score(profile, metric, group)
