@@ -54,6 +54,7 @@ COLORS = {   # everything that is not a filter
     "e_mag":       "#f47230",       # strength check
     "legend_edge": "#cccccc",       # legend frame
     "legend_face": "#ffffff",
+    "dominated":   "#c8c8c8",       # points off the Pareto front
 }
 SCENARIOS = {   # label: display name
     "quadcopter-gentle":           "Quadcopter",
@@ -268,6 +269,17 @@ def below(fig, legend_):
     """Figure height just under a legend, to stack another one beneath it."""
     fig.canvas.draw()
     return legend_.get_window_extent().transformed(fig.transFigure.inverted()).y0 - 0.02
+
+
+def beside(fig, *legends, gap = 0.02):
+    """Put legends (made with legend(), same y) side by side, centred as a group."""
+    fig.canvas.draw()
+    widths = [l.get_window_extent().transformed(fig.transFigure.inverted()).width for l in legends]
+    x = 0.5 - (sum(widths) + gap * (len(widths) - 1)) / 2
+    for legend_, width in zip(legends, widths):
+        y = legend_.get_bbox_to_anchor().transformed(fig.transFigure.inverted()).y0
+        legend_.set_bbox_to_anchor((x + width / 2, y), transform = fig.transFigure)
+        x += width + gap
 
 
 def save(fig, *parts):
