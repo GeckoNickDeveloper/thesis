@@ -1,6 +1,6 @@
 """AACF ablation plots -> plots/ablations/, one panel per file.
 
-    default-<metric>.pdf                        which variant should be the default
+    pareto_<profile>.pdf                        blind vs corrected, every scenario: the default
     summary-<blind-axis|corrected-axes>_<profile>.pdf    RMS per scenario
     <profile>/<scenario>/
         blind-axis_<fit|no-fit>.pdf             error over time
@@ -17,15 +17,21 @@ Alternatives that change ONE thing, to compare:
     _seeds      mean over all seeds with a ±1 std band (instead of one run)
     _wide-mask  roll/pitch/yaw only: also hide |true pitch| > WIDE_MASK
 Single runs use each pair's median seed (by aacf total RMS).
+
+Usage:  python plot_ablation.py -A            every plot
+        python plot_ablation.py -P -S         Pareto charts and summaries only
+        python plot_ablation.py -h            all options
 """
+import argparse
+
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.lines import Line2D
-from matplotlib.ticker import NullLocator
 
-from plot_kit import (COLORS, PROFILES, SCENARIOS, STYLE, WIDTH, diagnostics,
-                      disturbances, draw, legend, marker, median_seed, name,
-                      report, save, seeds, series, smooth, stack, thin,
+from matplotlib.ticker import FormatStrFormatter, LogLocator, NullFormatter
+from plot_kit import (COLORS, FAMILIES, HATCH, PROFILES, SCENARIOS, STYLE, WIDTH, below,
+                      diagnostics, disturbances, dot, draw, family, legend, marker, median_seed,
+                      name, report, save, seeds, series, smooth, stack, thin,
                       true_offset, true_pitch)
 
 OUT = "ablations"
@@ -87,154 +93,55 @@ def shared_seeds(labels, profile, scenarios = SCENARIOS):
     return sorted(set.intersection(*(set(seeds(k, profile, s)) for k in labels for s in scenarios)))
 
 
-def plot_default(profiles, metric):
-    """The summary's layout with profiles on the x axis: each variant's RMS
-    averaged over all scenarios; dot = mean over seeds, whisker = min-max
-    over seeds; hollow = no fit."""
-    key = METRICS[metric]
-    fig, ax = plt.subplots(figsize = (WIDTH, 2.4))
-    offsets = (np.arange(len(VARIANTS)) - (len(VARIANTS) - 1) / 2) * 0.13
-    for i, profile in enumerate(profiles):
-        for dx, label in zip(offsets, VARIANTS):
-            v = [np.mean([report(label, profile, s, n)[key]["rms"] for s in SCENARIOS])
-                 for n in shared_seeds([label], profile)]
-            if not v:
-                continue
-            ax.plot([i + dx] * 2, [min(v), max(v)], color = STYLE[label]["color"], lw = 1.2)
-            ax.plot(i + dx, np.mean(v), ls = "", **marker(label))
-    for i in range(len(profiles) - 1):
-        ax.axvline(i + 0.5, color = COLORS["axis"], lw = 0.5, alpha = 0.4)
-    ax.grid(axis = "x", visible = False)
-    ax.set_ylabel(f"Mean {metric} RMS (°)")
-    ax.set_ylim(bottom = 0)
-    ax.set_xticks(range(len(profiles)), [PROFILES[p] for p in profiles])
-    finish(fig, (f"default-{slug(metric)}",), VARIANTS, dots = True)
-
-
-def mean_rms(profile, key):
-    """Each variant's RMS per scenario, averaged over the seeds all six
-    share: {label: [RMS per scenario]}."""
-    out = {k: [] for k in VARIANTS}
-    for s in SCENARIOS:
-        found = shared_seeds(VARIANTS, profile, [s])
-        for k in VARIANTS:
-            out[k].append(np.mean([report(k, profile, s, n)[key]["rms"] for n in found])
-                          if found else np.nan)
-    return out
-
-
-def mean_ranks(profile, key):
-    """Each variant's rank among all six (1 = lowest RMS) per scenario,
-    averaged over the shared seeds: {label: [rank per scenario]}."""
-    out = {k: [] for k in VARIANTS}
-    for s in SCENARIOS:
-        found = shared_seeds(VARIANTS, profile, [s])
-        total = np.zeros(len(VARIANTS))
-        for n in found:
-            rms = [report(k, profile, s, n)[key]["rms"] for k in VARIANTS]
-            total += np.argsort(np.argsort(rms)) + 1
-        for k, r in zip(VARIANTS, total / len(found) if found else [np.nan] * len(VARIANTS)):
-            out[k].append(r)
-    return out
-
-
-def hexagon(radius, labels, rings, ring_texts, scale, parts):
-    """Hand-drawn hexagonal radar: one spoke per scenario (clockwise from the
-    top), radius[label] per scenario, rings[-1] = the rim = best. The scale
-    is written top-left."""
-    rim, k = rings[-1], len(SCENARIOS)
-    angles = np.pi / 2 - 2 * np.pi * np.arange(k) / k
-    spoke = np.c_[np.cos(angles), np.sin(angles)]                 # unit vector per scenario
-    close = lambda points: np.vstack([points, points[:1]])
-    fig, ax = plt.subplots(figsize = (0.6 * WIDTH, 0.6 * WIDTH))
-    ax.set_aspect("equal")
-    ax.axis("off")
-    for r, text in zip(rings, ring_texts):                        # hexagonal rings
-        outer = r == rim
-        ax.plot(*close(spoke * r).T, color = COLORS["axis"] if outer else COLORS["grid"],
-                lw = 0.8 if outer else 0.6, zorder = 0)
-        ax.text(-0.025 * rim, r, text, fontsize = 6.5, color = COLORS["axis"],
-                ha = "right", va = "center")
-    for u in spoke:                                               # spokes
-        ax.plot(*np.c_[[0, 0], u * rim], color = COLORS["grid"], lw = 0.6, zorder = 0)
-    for u, text in zip(spoke, SCENARIOS.values()):                # scenario names
-        x, y = u * rim * 1.12
-        ax.text(x, y, text, fontsize = 7,
-                ha = "center" if abs(x) < 0.1 * rim else ("left" if x > 0 else "right"),
-                va = "bottom" if y > 0.5 * rim else ("top" if y < -0.5 * rim else "center"))
-    for label in labels:
-        points = close(spoke * np.asarray(radius[label])[:, None])
-        ax.plot(*points.T, color = STYLE[label]["color"], ls = STYLE[label]["ls"], lw = 1.2,
-                marker = "o", ms = 3)
-        ax.fill(*points.T, color = STYLE[label]["color"], alpha = 0.08, lw = 0)
-    ax.text(-1.42 * rim, 1.32 * rim, scale, fontsize = 7, ha = "left", va = "top")
-    ax.set_xlim(-1.42 * rim, 1.42 * rim)
-    ax.set_ylim(-1.2 * rim, 1.32 * rim)
-    finish(fig, parts, labels)
-
-
-def plot_radar_rank(profile, metric, group):
-    """Radius = rank among all six variants (outer ring = 1st = lowest RMS)."""
-    ranks, n = mean_ranks(profile, METRICS[metric]), len(VARIANTS)
-    ordinal = {1: "1st", 2: "2nd", 3: "3rd"}
-    hexagon({k: n + 1 - np.array(ranks[k]) for k in GROUPS[group]}, GROUPS[group],
-            range(1, n + 1), [ordinal.get(n + 1 - r, f"{n + 1 - r}th") for r in range(1, n + 1)],
-            f"{metric} RMS:\nrank among the {n} variants\n(1st = lowest)",
-            (f"radar-rank-{slug(metric)}_{group}_{profile}",))
-
-
-def plot_radar_score(profile, metric, group):
-    """Radius = best RMS on the scenario ÷ the variant's own RMS, in (0, 1]
-    (outer ring = 1 = best; 0.5 = twice the best's error)."""
-    rms = mean_rms(profile, METRICS[metric])
-    best = np.nanmin([rms[k] for k in VARIANTS], axis = 0)
-    rings = np.linspace(0.2, 1.0, 5)
-    hexagon({k: best / np.array(rms[k]) for k in GROUPS[group]}, GROUPS[group],
-            rings, [f"{r:.1f}" for r in rings],
-            f"{metric} RMS:\nbest ÷ own\n(1 = best)",
-            (f"radar-score-{slug(metric)}_{group}_{profile}",))
-
-
 def plot_pareto(profile):
-    """Blind vs corrected RMS, each averaged over all scenarios: dot = mean
-    over seeds, whiskers = min-max over seeds, hollow = no fit; lower-left is
-    better. The dashed line joins the Pareto front: the variants that no
-    other variant beats on both errors at once."""
-    fig, ax = plt.subplots(figsize = (WIDTH, 0.45 * WIDTH))
-    points = {}
-    for label in VARIANTS:
-        found = shared_seeds([label], profile)
-        if not found:
-            continue
-        blind, corrected = ([np.mean([report(label, profile, s, n)[key]["rms"] for s in SCENARIOS])
-                             for n in found] for key in ("blind_axis", "corrected_axes"))
-        x, y = np.mean(blind), np.mean(corrected)
-        colour = STYLE[label]["color"]
-        ax.plot([min(blind), max(blind)], [y, y], color = colour, lw = 1.0)
-        ax.plot([x, x], [min(corrected), max(corrected)], color = colour, lw = 1.0)
-        ax.plot(x, y, ls = "", **marker(label, 6))
-        points[label] = (x, y)
-    front = sorted(p for p in points.values()
-                   if not any(q[0] <= p[0] and q[1] <= p[1] and q != p for q in points.values()))
-    ring = dict(color = COLORS["reference"], ls = "--", lw = 0.8, marker = "o", ms = 11,
-                mfc = "none", mew = 0.8)
-    ax.plot(*zip(*front), zorder = 0, **ring)                    # front, ringed
-    top = np.max(list(points.values()), axis = 0)
-    ax.set_xlim(0, top[0] * 1.08)
-    ax.set_ylim(0, top[1] * 1.12)
-    ax.text(0.01, 0.03, "↙ Better", transform = ax.transAxes, color = COLORS["axis"])
+    """Blind vs corrected RMS of every variant on every scenario: marker =
+    mean over seeds, bars = ±1 std over seeds. Colour = variant, filled =
+    fit, hollow = no fit, shape = scenario family, stripes = disturbed.
+    Ringed: the single mean closest to the origin."""
+    fig, ax = plt.subplots(figsize = (WIDTH, 0.55 * WIDTH))
+    points = []
+    for scenario in SCENARIOS:
+        kind, disturbed = family(scenario)
+        for label in VARIANTS:
+            found = seeds(label, profile, scenario)
+            if not found:
+                continue
+            blind, corrected = (np.array([report(label, profile, scenario, n)[key]["rms"] for n in found])
+                                for key in ("blind_axis", "corrected_axes"))
+            x, y = blind.mean(), corrected.mean()
+            ax.errorbar(x, y, xerr = blind.std(), yerr = corrected.std(), fmt = "none",
+                        ecolor = STYLE[label]["color"], elinewidth = 1.0, zorder = 2)
+            ax.scatter(x, y, zorder = 3, **dot(label, FAMILIES[kind]["marker"], disturbed))
+            points.append((x, y))
+    if points:
+        best = min(points, key = lambda p: np.hypot(*p))
+        ax.plot(*best, ls = "", marker = "o", ms = 16, mfc = "none", mec = COLORS["reference"],
+                mew = 0.8, zorder = 4)
+    ax.set_xscale("log")
+    ax.set_yscale("log")
+    for axis in (ax.xaxis, ax.yaxis):
+        axis.set_major_locator(LogLocator(subs = (1, 2, 5)))         # labelled: 1, 2, 5, 10, …
+        axis.set_major_formatter(FormatStrFormatter("%g"))
+        axis.set_minor_locator(LogLocator(subs = np.arange(1, 10)))  # unlabelled: 3, 4, 6, …
+        axis.set_minor_formatter(NullFormatter())
+    ax.grid(which = "both")
     ax.set_xlabel("Blind Axis RMS (°)")
     ax.set_ylabel("Corrected Axes RMS (°)")
-    front_key = (Line2D([], [], **{**ring, "ms": 8}), "Pareto front")
+    grey = dict(s = 64, linewidths = 1.2, edgecolors = COLORS["axis"], facecolors = "white")
+    shapes = [(ax.scatter([np.nan], [np.nan], marker = f["marker"], **grey), f["name"])
+              for f in FAMILIES.values()]
+    shapes.append((ax.scatter([np.nan], [np.nan], marker = "o", hatch = HATCH,
+                              hatchcolor = COLORS["axis"], **grey), "+ Magnets"))
     fig.tight_layout()
-    legend(fig, VARIANTS, [front_key], dots = True, columns = 4)
+    top = legend(fig, VARIANTS, dots = True, columns = 3)                  # fit / no-fit pairs
+    legend(fig, entries = shapes, columns = 4, y = below(fig, top))         # families, stripes
     save(fig, OUT, f"pareto_{profile}")
 
 
 # ── Per profile: every scenario at a glance ─────────────────────────────────
 
 def plot_summary(profile, metric):
-    """Mean RMS over seeds (hollow = no fit) with a min-max whisker."""
+    """Mean RMS over seeds (hollow = no fit) with a ±1 std bar."""
     fig, ax = plt.subplots(figsize = (WIDTH, 2.4))
     offsets = (np.arange(len(VARIANTS)) - (len(VARIANTS) - 1) / 2) * 0.13
     for i, scenario in enumerate(SCENARIOS):
@@ -243,8 +150,8 @@ def plot_summary(profile, metric):
                  for s in seeds(label, profile, scenario)]
             if not v:
                 continue
-            ax.plot([i + dx] * 2, [min(v), max(v)], color = STYLE[label]["color"], lw = 1.2)
-            ax.plot(i + dx, np.mean(v), ls = "", **marker(label))
+            ax.errorbar(i + dx, np.mean(v), yerr = np.std(v), ls = "",
+                        ecolor = STYLE[label]["color"], elinewidth = 1.2, **marker(label))
     for i in range(len(SCENARIOS) - 1):
         ax.axvline(i + 0.5, color = COLORS["axis"], lw = 0.5, alpha = 0.4)
     ax.grid(axis = "x", visible = False)
@@ -252,7 +159,6 @@ def plot_summary(profile, metric):
     ax.set_ylim(bottom = 0)
     ax.set_xticks(range(len(SCENARIOS)), SCENARIOS.values())
     finish(fig, (f"summary-{slug(metric)}_{profile}",), VARIANTS, dots = True)
-
 
 # ── Per profile and scenario ────────────────────────────────────────────────
 
@@ -341,30 +247,59 @@ def plot_trust(profile, scenario, seed):
 
 # ── Main ────────────────────────────────────────────────────────────────────
 
-profiles = [p for p in PROFILES if any(seeds("aacf", p, s) for s in SCENARIOS)]
-for profile in profiles:
-    for metric in ("Blind Axis", "Corrected Axes"):
-        plot_summary(profile, metric)
-    for scenario in SCENARIOS:
-        if not seeds("aacf", profile, scenario):
-            continue
-        seed = median_seed(profile, scenario)
-        for suffix, options in ALTERNATIVES.items():
-            for group in GROUPS:
-                plot_errors(profile, scenario, seed, group, suffix, **options)
-                plot_euler(profile, scenario, seed, group, suffix, **options)
-                plot_gate(profile, scenario, seed, group, suffix, **options)
-            plot_offset_error(profile, scenario, seed, suffix, **options)
-        for group in GROUPS:
-            plot_euler(profile, scenario, seed, group, "_wide-mask", wide = True)
-        plot_trust(profile, scenario, seed)
-        series.cache_clear()
-        diagnostics.cache_clear()
+PLOTS = {   # name: (short flag, help)
+    "pareto":  ("-P", "Pareto charts, one per profile"),
+    "summary": ("-S", "blind / corrected RMS per scenario, one per profile"),
+    "errors":  ("-E", "blind and corrected axes over time"),
+    "euler":   ("-R", "roll, pitch and yaw errors over time"),
+    "gate":    ("-G", "offset confidence and bias error over time"),
+    "offset":  ("-O", "hard-iron offset error over time"),
+    "trust":   ("-T", "trust, its checks and the total error over time"),
+}
 
-for metric in METRICS:
-    plot_default(profiles, metric)
+
+def chosen():
+    """The plot families asked for on the command line."""
+    parser = argparse.ArgumentParser(description = "AACF ablation plots -> plots/ablations/")
+    parser.add_argument("-A", "--all", action = "store_true", help = "every plot below")
+    for family, (flag, text) in PLOTS.items():
+        parser.add_argument(flag, f"--{family}", action = "store_true", help = text)
+    args = parser.parse_args()
+    picked = {family for family in PLOTS if args.all or getattr(args, family)}
+    if not picked:
+        parser.print_help()
+        raise SystemExit(1)
+    return picked
+
+
+if __name__ == "__main__":
+    plots = chosen()
+    profiles = [p for p in PROFILES if any(seeds("aacf", p, s) for s in SCENARIOS)]
     for profile in profiles:
-        plot_pareto(profile)
-        for group in GROUPS:
-            plot_radar_rank(profile, metric, group)
-            plot_radar_score(profile, metric, group)
+        if "summary" in plots:
+            for metric in ("Blind Axis", "Corrected Axes"):
+                plot_summary(profile, metric)
+        if plots & {"errors", "euler", "gate", "offset", "trust"}:
+            for scenario in SCENARIOS:
+                if not seeds("aacf", profile, scenario):
+                    continue
+                seed = median_seed(profile, scenario)
+                for suffix, options in ALTERNATIVES.items():
+                    for group in GROUPS:
+                        if "errors" in plots:
+                            plot_errors(profile, scenario, seed, group, suffix, **options)
+                        if "euler" in plots:
+                            plot_euler(profile, scenario, seed, group, suffix, **options)
+                        if "gate" in plots:
+                            plot_gate(profile, scenario, seed, group, suffix, **options)
+                    if "offset" in plots:
+                        plot_offset_error(profile, scenario, seed, suffix, **options)
+                if "euler" in plots:
+                    for group in GROUPS:
+                        plot_euler(profile, scenario, seed, group, "_wide-mask", wide = True)
+                if "trust" in plots:
+                    plot_trust(profile, scenario, seed)
+                series.cache_clear()
+                diagnostics.cache_clear()
+        if "pareto" in plots:
+            plot_pareto(profile)

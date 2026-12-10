@@ -24,23 +24,23 @@ POINTS = 4000                           # max points drawn per time-series line
 # (and fit vs no fit) is told apart by line style / hollow markers.
 # Maths in any text: single dollars in a raw string, e.g. r"$\tau = 1$".
 STYLE = {   # label: display name, colour, line style
-    "aacf":                   dict(name = "AACF",                       color = "#257de0", ls = "-"),
-    "aacf-no-fit":            dict(name = "AACF, no fit",               color = "#257de0", ls = "--"),
-    "aacf-trust-1":           dict(name = r"AACF, $\tau = 1$",          color = "#f47230", ls = "-"),
-    "aacf-trust-1-no-fit":    dict(name = r"AACF, $\tau = 1$, no fit",  color = "#f47230", ls = "--"),
-    "aacf-gate":              dict(name = "AACF, gate",                 color = "#00b894", ls = "-"),
-    "aacf-gate-no-fit":       dict(name = "AACF, gate, no fit",         color = "#00b894", ls = "--"),
-    "mahony":                 dict(name = "Mahony",                     color = "#f2a600", ls = "-"),
-    "mahony-adaptive":        dict(name = "Mahony, adaptive",           color = "#f2a600", ls = "--"),
-    "mahony-no-acc":          dict(name = "Mahony, gyro + mag",         color = "#f2a600", ls = ":"),
-    "mahony-no-mag":          dict(name = "Mahony, gyro + accel",       color = "#f2a600", ls = "-."),
-    "ekf":                    dict(name = "EKF",                        color = "#ee7fac", ls = "-"),
-    "ekf-adaptive":           dict(name = "EKF, adaptive",              color = "#ee7fac", ls = "--"),
-    "madgwick":               dict(name = "Madgwick",                   color = "#008a17", ls = "-"),
-    "madgwick-adaptive":      dict(name = "Madgwick, adaptive",         color = "#008a17", ls = "--"),
-    "complementary":          dict(name = "Complementary",              color = "#6a4ce2", ls = "-"),
-    "complementary-adaptive": dict(name = "Complementary, adaptive",    color = "#6a4ce2", ls = "--"),
-    "saam":                   dict(name = "SAAM",                       color = "#ec4647", ls = "-"),
+    "aacf":                   dict(name = "AACF",                    color = "#257de0", ls = "-"),
+    "aacf-no-fit":            dict(name = "AACF, no fit",            color = "#257de0", ls = "--"),
+    "aacf-trust-1":           dict(name = r"AACF, $\tau = 1$",         color = "#f47230", ls = "-"),
+    "aacf-trust-1-no-fit":    dict(name = r"AACF, $\tau = 1$, no fit", color = "#f47230", ls = "--"),
+    "aacf-gate":              dict(name = "AACF, gate",              color = "#00b894", ls = "-"),
+    "aacf-gate-no-fit":       dict(name = "AACF, gate, no fit",      color = "#00b894", ls = "--"),
+    "mahony":                 dict(name = "Mahony",                  color = "#f2a600", ls = "-"),
+    "mahony-adaptive":        dict(name = "Mahony, adaptive",        color = "#f2a600", ls = "--"),
+    "mahony-no-acc":          dict(name = "Mahony, gyro + mag",      color = "#f2a600", ls = ":"),
+    "mahony-no-mag":          dict(name = "Mahony, gyro + accel",    color = "#f2a600", ls = "-."),
+    "ekf":                    dict(name = "EKF",                     color = "#ee7fac", ls = "-"),
+    "ekf-adaptive":           dict(name = "EKF, adaptive",           color = "#ee7fac", ls = "--"),
+    "madgwick":               dict(name = "Madgwick",                color = "#008a17", ls = "-"),
+    "madgwick-adaptive":      dict(name = "Madgwick, adaptive",      color = "#008a17", ls = "--"),
+    "complementary":          dict(name = "Complementary",           color = "#6a4ce2", ls = "-"),
+    "complementary-adaptive": dict(name = "Complementary, adaptive", color = "#6a4ce2", ls = "--"),
+    "saam":                   dict(name = "SAAM",                    color = "#ec4647", ls = "-"),
 }
 COLORS = {   # everything that is not a filter
     "text":        "#191919",       # labels, ticks text
@@ -65,6 +65,12 @@ SCENARIOS = {   # label: display name
 }
 PROFILES = {"consumer-grade": "Consumer", "industrial-grade": "Industrial",
             "military-grade": "Military"}
+FAMILIES = {   # scenario family: display name, marker (Pareto charts)
+    "quadcopter": dict(name = "Quadcopter", marker = "o"),
+    "rcboat":     dict(name = "Boat",       marker = "s"),
+    "rcplane":    dict(name = "Plane",      marker = "^"),
+}
+HATCH = "//////"                        # stripes marking the disturbed scenarios
 
 warnings.filterwarnings("ignore", "All-NaN slice")           # masked samples
 warnings.filterwarnings("ignore", "Mean of empty slice")
@@ -79,7 +85,7 @@ plt.rcParams.update({
     "ytick.color": COLORS["axis"],
     "axes.spines.top": False, "axes.spines.right": False,
     "axes.grid": True, "grid.color": COLORS["grid"], "grid.linewidth": 0.6,
-    "lines.linewidth": 1.0,
+    "lines.linewidth": 1.0, "hatch.linewidth": 0.4,
     "legend.frameon": True, "legend.fancybox": True, "legend.framealpha": 1.0,
     "legend.edgecolor": COLORS["legend_edge"], "legend.facecolor": COLORS["legend_face"],
     "figure.dpi": 150, "savefig.bbox": "tight", "pdf.fonttype": 42,
@@ -217,17 +223,33 @@ def smooth(y, samples):
     return median_filter(y, size = max(1, samples), mode = "nearest")
 
 
-def marker(label, size = 5):
+def marker(label, size = 5, shape = "o"):
     """Dot style for a filter: filled for solid lines, hollow otherwise."""
     colour = STYLE[label]["color"]
-    return dict(marker = "o", ms = size, mec = colour, mew = 1.2,
+    return dict(marker = shape, ms = size, mec = colour, mew = 1.2,
                 mfc = colour if STYLE[label]["ls"] == "-" else "white")
 
 
-def legend(fig, labels = (), entries = (), dots = False, columns = None):
-    """Framed legend centred below the figure, one row (two past four
-    entries). labels: filters, styled from STYLE (dots: marker handles);
-    entries: extra (handle, text) pairs. Call after tight_layout."""
+def family(scenario):
+    """'rcplane-acrobatic-disturbed' -> ('rcplane', True)."""
+    return scenario.split("-")[0], scenario.endswith("-disturbed")
+
+
+def dot(label, shape = "o", striped = False, size = 8):
+    """scatter() style for a filter: filled for solid lines, hollow otherwise;
+    striped (disturbed scenarios): white stripes if filled, coloured if hollow."""
+    colour = STYLE[label]["color"]
+    filled = STYLE[label]["ls"] == "-"
+    return dict(marker = shape, s = size ** 2, linewidths = 1.2, edgecolors = colour,
+                facecolors = colour if filled else "white",
+                hatch = HATCH if striped else None, hatchcolor = "white" if filled else colour)
+
+
+def legend(fig, labels = (), entries = (), dots = False, columns = None, y = 0.0):
+    """Framed legend centred below the figure (its top at figure height y),
+    one row (two past four entries). labels: filters, styled from STYLE
+    (dots: marker handles); entries: extra (handle, text) pairs. Call after
+    tight_layout; returns the legend (None if empty)."""
     from matplotlib.lines import Line2D
     handles = [Line2D([], [], ls = "", **marker(k)) if dots else
                Line2D([], [], color = STYLE[k]["color"], ls = STYLE[k]["ls"]) for k in labels]
@@ -237,9 +259,15 @@ def legend(fig, labels = (), entries = (), dots = False, columns = None):
         texts.append(text)
     n = len(texts)
     if not n:
-        return
-    fig.legend(handles, texts, loc = "upper center", bbox_to_anchor = (0.5, 0.0),
-               ncol = columns or (n if n <= 4 else -(-n // 2)))
+        return None
+    return fig.legend(handles, texts, loc = "upper center", bbox_to_anchor = (0.5, y),
+                      ncol = columns or (n if n <= 4 else -(-n // 2)))
+
+
+def below(fig, legend_):
+    """Figure height just under a legend, to stack another one beneath it."""
+    fig.canvas.draw()
+    return legend_.get_window_extent().transformed(fig.transFigure.inverted()).y0 - 0.02
 
 
 def save(fig, *parts):
