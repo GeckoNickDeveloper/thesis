@@ -93,6 +93,28 @@ plt.rcParams.update({
 })
 
 
+FONTS = {   # config key: the rcParams it sets (sizes in pt)
+    "labels": ("axes.labelsize", "axes.titlesize"),
+    "legend": ("legend.fontsize",),
+    "ticks":  ("xtick.labelsize", "ytick.labelsize"),
+}
+
+
+def fonts(path):
+    """Font sizes from a JSON file, e.g. {"labels": 10, "legend": 9, "ticks": 9}.
+    A missing file, or a missing key, keeps the defaults above."""
+    path = Path(path)
+    if not path.exists():
+        return
+    sizes = json.loads(path.read_text())
+    unknown = set(sizes) - set(FONTS)
+    if unknown:
+        raise SystemExit(f"{path}: unknown keys {sorted(unknown)}, expected {sorted(FONTS)}")
+    for key, size in sizes.items():
+        for param in FONTS[key]:
+            plt.rcParams[param] = size
+
+
 def name(label):
     return STYLE[label]["name"]
 
@@ -261,8 +283,23 @@ def legend(fig, labels = (), entries = (), dots = False, columns = None, y = 0.0
     n = len(texts)
     if not n:
         return None
-    return fig.legend(handles, texts, loc = "upper center", bbox_to_anchor = (0.5, y),
-                      ncol = columns or (n if n <= 4 else -(-n // 2)))
+    legend_ = fig.legend(handles, texts, loc = "upper center", bbox_to_anchor = (0.5, y),
+                         ncol = columns or (n if n <= 4 else -(-n // 2)))
+    widen(fig, inches(fig, legend_))
+    return legend_
+
+
+def inches(fig, legend_):
+    """A legend's width (in)."""
+    return legend_.get_window_extent(fig.canvas.get_renderer()).width / fig.dpi
+
+
+def widen(fig, width):
+    """Stretch the figure (same height) to `width` inches if it is narrower,
+    so the axes span the legends hung below it (e.g. with larger fonts)."""
+    if width > fig.get_figwidth():
+        fig.set_figwidth(width)
+        fig.tight_layout()
 
 
 def below(fig, legend_):
@@ -271,14 +308,15 @@ def below(fig, legend_):
     return legend_.get_window_extent().transformed(fig.transFigure.inverted()).y0 - 0.02
 
 
-def beside(fig, *legends, gap = 0.02):
-    """Put legends (made with legend(), same y) side by side, centred as a group."""
-    fig.canvas.draw()
-    widths = [l.get_window_extent().transformed(fig.transFigure.inverted()).width for l in legends]
-    x = 0.5 - (sum(widths) + gap * (len(widths) - 1)) / 2
+def beside(fig, *legends, gap = 0.12):
+    """Put legends (made with legend(), same y) side by side, centred as a
+    group `gap` inches apart; the figure widens if the group is wider."""
+    widths = [inches(fig, l) for l in legends]
+    widen(fig, sum(widths) + gap * (len(widths) - 1))
+    x = (fig.get_figwidth() - sum(widths) - gap * (len(widths) - 1)) / 2
     for legend_, width in zip(legends, widths):
         y = legend_.get_bbox_to_anchor().transformed(fig.transFigure.inverted()).y0
-        legend_.set_bbox_to_anchor((x + width / 2, y), transform = fig.transFigure)
+        legend_.set_bbox_to_anchor(((x + width / 2) / fig.get_figwidth(), y), transform = fig.transFigure)
         x += width + gap
 
 

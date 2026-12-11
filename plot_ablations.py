@@ -1,8 +1,6 @@
 """AACF ablation plots -> plots/ablations/, one panel per file.
 
-    front-all_<profile>.pdf                     same, off-front variants faded in their own style
-    pareto-front_<profile>.pdf                  every scenario in one chart, one front each
-    pareto_<profile>.pdf                        blind vs corrected, every scenario: the default
+    pareto_<profile>.pdf                        blind vs corrected, every scenario
     summary-<blind-axis|corrected-axes>_<profile>.pdf    RMS per scenario
     <profile>/<scenario>/
         blind-axis_<fit|no-fit>.pdf             error over time
@@ -21,8 +19,9 @@ Alternatives that change ONE thing, to compare:
 Single runs use each pair's median seed (by aacf total RMS).
 
 Usage:  python plot_ablation.py -A            every plot
-        python plot_ablation.py -P -S         Pareto charts and summaries only
+        python plot_ablation.py -P -S         Pareto chart and summaries only
         python plot_ablation.py -h            all options
+        python plot_ablation.py -P -c doc.json   with the font sizes in doc.json
 """
 import argparse
 
@@ -30,11 +29,9 @@ import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.lines import Line2D
 
-from matplotlib.ticker import FormatStrFormatter, LogLocator, MaxNLocator, NullFormatter
-from plot_kit import (COLORS, FAMILIES, HATCH, PROFILES, SCENARIOS, STYLE, WIDTH, below,
-                      diagnostics, disturbances, dot, draw, family, legend, marker, median_seed,
-                      name, report, save, seeds, series, smooth, stack, thin,
-                      true_offset, true_pitch, beside)
+from plot_kit import (COLORS, FAMILIES, HATCH, PROFILES, SCENARIOS, STYLE, WIDTH, beside,
+                      diagnostics, disturbances, dot, draw, family, fonts, legend, marker, median_seed,
+                      report, save, seeds, series, smooth, thin, true_offset, true_pitch)
 
 OUT = "ablations"
 GROUPS = {"fit": ["aacf", "aacf-trust-1", "aacf-gate"],
@@ -44,8 +41,8 @@ VARIANTS = ["aacf", "aacf-no-fit", "aacf-trust-1", "aacf-trust-1-no-fit",
             "aacf-gate", "aacf-gate-no-fit"]
 METRICS = {"Total": "total", "Blind Axis": "blind_axis", "Corrected Axes": "corrected_axes"}
 ALTERNATIVES = {"": {}, "_seeds": {"spread": True}}
+FADED = 0.35                        # Pareto: opacity of the variants that do not win
 WIDE_MASK = 75.0                    # deg of |pitch| hidden by the _wide-mask plots
-FADED = 0.35                        # opacity of the points off the Pareto front
 TIME = "Time Since Start (s)"
 HEIGHT = 2.2                        # in, one time-series panel
 DEG = np.degrees
@@ -89,145 +86,29 @@ def timeseries(profile, scenario, seed, labels, fetch, ylabel, out,
     finish(fig, (profile, scenario, out), labels)
 
 
-# ── Deciding the default ────────────────────────────────────────────────────
-
-def shared_seeds(labels, profile, scenarios = SCENARIOS):
-    """Seeds every label has a result for, on every scenario."""
-    return sorted(set.intersection(*(set(seeds(k, profile, s)) for k in labels for s in scenarios)))
-
+# ── Per profile: every scenario at a glance ─────────────────────────────────
 
 def plot_pareto(profile):
-    """Blind vs corrected RMS of every variant on every scenario: marker =
-    mean over seeds, bars = ±1 std over seeds. Colour = variant, filled =
-    fit, hollow = no fit, shape = scenario family, stripes = disturbed.
-    Ringed: the single mean closest to the origin."""
+    """Blind vs corrected RMS of every variant on every scenario (mean over
+    seeds). Colour = variant, filled = fit, hollow = no fit, shape = scenario
+    family, stripes = disturbed. The variant whose centroid over the
+    scenarios is closest to the origin wins: its points are opaque, the rest
+    faded."""
     fig, ax = plt.subplots(figsize = (WIDTH, 0.55 * WIDTH))
-    points = []
+    means = {label: [] for label in VARIANTS}           # label: [(scenario, blind, corrected)]
     for scenario in SCENARIOS:
-        kind, disturbed = family(scenario)
         for label in VARIANTS:
             found = seeds(label, profile, scenario)
-            if not found:
-                continue
-            blind, corrected = (np.array([report(label, profile, scenario, n)[key]["rms"] for n in found])
-                                for key in ("blind_axis", "corrected_axes"))
-            x, y = blind.mean(), corrected.mean()
-            ax.errorbar(x, y, xerr = blind.std(), yerr = corrected.std(), fmt = "none",
-                        ecolor = STYLE[label]["color"], elinewidth = 1.0, zorder = 2)
-            ax.scatter(x, y, zorder = 3, **dot(label, FAMILIES[kind]["marker"], disturbed))
-            points.append((x, y))
-    if points:
-        best = min(points, key = lambda p: np.hypot(*p))
-        ax.plot(*best, ls = "", marker = "o", ms = 16, mfc = "none", mec = COLORS["reference"],
-                mew = 0.8, zorder = 4)
-    ax.set_xscale("log")
-    ax.set_yscale("log")
-    for axis in (ax.xaxis, ax.yaxis):
-        axis.set_major_locator(LogLocator(subs = (1, 2, 5)))         # labelled: 1, 2, 5, 10, …
-        axis.set_major_formatter(FormatStrFormatter("%g"))
-        axis.set_minor_locator(LogLocator(subs = np.arange(1, 10)))  # unlabelled: 3, 4, 6, …
-        axis.set_minor_formatter(NullFormatter())
-    ax.grid(which = "both")
-    ax.set_xlabel("Blind Axis RMS (°)")
-    ax.set_ylabel("Corrected Axes RMS (°)")
-    grey = dict(s = 64, linewidths = 1.2, edgecolors = COLORS["axis"], facecolors = "white")
-    shapes = [(ax.scatter([np.nan], [np.nan], marker = f["marker"], **grey), f["name"])
-              for f in FAMILIES.values()]
-    shapes.append((ax.scatter([np.nan], [np.nan], marker = "o", hatch = HATCH,
-                              hatchcolor = COLORS["axis"], **grey), "+ Magnets"))
-    fig.tight_layout()
-    top = legend(fig, VARIANTS, dots = True, columns = 3)                  # fit / no-fit pairs
-    legend(fig, entries = shapes, columns = 4, y = below(fig, top))         # families, stripes
-    save(fig, OUT, f"pareto_{profile}")
-
-
-def pareto(means):
-    """Keys of the Pareto front of {key: (blind, corrected)}: those no other
-    key beats on both axes."""
-    return [k for k in means if not any(means[j][0] <= means[k][0] and means[j][1] <= means[k][1]
-                                         for j in means if j != k)]
-
-
-def frontier(profile, scenario):
-    """Blind and corrected RMS over seeds per variant, and its Pareto front
-    (by the means)."""
-    points = {}
-    for label in VARIANTS:
-        found = seeds(label, profile, scenario)
-        if found:
-            points[label] = [np.array([report(label, profile, scenario, n)[key]["rms"] for n in found])
-                             for key in ("blind_axis", "corrected_axes")]
-    return points, pareto({k: (x.mean(), y.mean()) for k, (x, y) in points.items()})
-
-
-def mark(ax, x, y, label, on_front, everyone = False, shape = "o", striped = False, size = 7):
-    """One variant's mean (x, y: RMS over seeds). On the front: coloured with
-    ±1 std bars. Off it: smaller and faded in its own style (everyone), or a
-    small grey dot."""
-    if on_front:
-        ax.errorbar(x.mean(), y.mean(), xerr = x.std(), yerr = y.std(), fmt = "none",
-                    ecolor = STYLE[label]["color"], elinewidth = 1.0, zorder = 3)
-        ax.scatter(x.mean(), y.mean(), zorder = 4, **dot(label, shape, striped, size))
-    elif everyone:
-        ax.scatter(x.mean(), y.mean(), alpha = FADED, zorder = 2, **dot(label, shape, striped, size - 2))
-    else:
-        ax.scatter(x.mean(), y.mean(), s = 16, color = COLORS["dominated"], lw = 0, zorder = 2)
-
-
-def staircase(ax, means):
-    """Step line joining the front's (blind, corrected) means."""
-    ax.step(*zip(*sorted(means)), where = "post", color = COLORS["reference"], lw = 0.8, zorder = 1)
-
-
-def dominated_entry(everyone):
-    """Legend entry for the points off the front."""
-    if everyone:
-        return Line2D([], [], ls = "", marker = "o", ms = 4, color = COLORS["axis"], alpha = FADED), "Dominated"
-    return Line2D([], [], ls = "", marker = "o", ms = 4, color = COLORS["dominated"]), "Dominated"
-
-
-def plot_front(profile, everyone = False):
-    """One panel per scenario (columns: family, rows: clean / + magnets),
-    blind vs corrected RMS of every variant, mean over seeds, with the Pareto
-    front (see mark). Axes zoom on the data."""
-    fig, axes = plt.subplots(2, 3, figsize = (WIDTH, 0.7 * WIDTH))
-    for i, scenario in enumerate(SCENARIOS):
-        ax = axes[i % 2, i // 2]
-        points, front = frontier(profile, scenario)
-        for label, (x, y) in points.items():
-            mark(ax, x, y, label, label in front, everyone)
-        staircase(ax, [(x.mean(), y.mean()) for k, (x, y) in points.items() if k in front])
-        ax.margins(0.15)
-        for axis in (ax.xaxis, ax.yaxis):
-            axis.set_major_locator(MaxNLocator(4, steps = (1, 2, 2.5, 5, 10)))
-        ax.set_title(SCENARIOS[scenario].replace("\n", " "), loc = "left")
-    fig.supxlabel("Blind Axis RMS (°)", fontsize = 8)
-    fig.supylabel("Corrected Axes RMS (°)", fontsize = 8)
-    fig.tight_layout()
-    entries = [(Line2D([], [], color = COLORS["reference"], lw = 0.8), "Pareto front"),
-               dominated_entry(everyone)]
-    legend(fig, VARIANTS, entries, dots = True, columns = 4)
-    save(fig, OUT, f"front{'-all' if everyone else ''}_{profile}")
-
-
-def plot_pareto_front(profile):
-    """Every variant on every scenario in one panel (mean over seeds). The
-    variant whose centroid over the scenarios is closest to the origin wins:
-    its points are opaque, the rest faded. Shape = scenario family, stripes =
-    disturbed."""
-    fig, ax = plt.subplots(figsize = (WIDTH, 0.55 * WIDTH))
-    means = {label: [] for label in VARIANTS}           # label: [(scenario, x, y)]
-    for scenario in SCENARIOS:
-        points, _ = frontier(profile, scenario)
-        for label, (x, y) in points.items():
-            means[label].append((scenario, x.mean(), y.mean()))
+            if found:
+                x, y = (np.mean([report(label, profile, scenario, n)[key]["rms"] for n in found])
+                        for key in ("blind_axis", "corrected_axes"))
+                means[label].append((scenario, x, y))
     centroids = {k: np.mean([(x, y) for _, x, y in v], axis = 0) for k, v in means.items() if v}
     best = min(centroids, key = lambda k: np.hypot(*centroids[k]))
     for label, found in means.items():
-        alpha = 1.0 if label == best else FADED
         for scenario, x, y in found:
             kind, disturbed = family(scenario)
-            ax.scatter(x, y, alpha = alpha, zorder = 2 + (label == best),
+            ax.scatter(x, y, alpha = 1.0 if label == best else FADED, zorder = 2 + (label == best),
                        **dot(label, FAMILIES[kind]["marker"], disturbed, 6))
     ax.margins(0.08)
     ax.set_xlabel("Blind Axis RMS (°)")
@@ -240,10 +121,8 @@ def plot_pareto_front(profile):
     fig.tight_layout()
     beside(fig, legend(fig, VARIANTS, dots = True, columns = 3),
            legend(fig, entries = shapes, columns = 2))
-    save(fig, OUT, f"pareto-front_{profile}")
+    save(fig, OUT, f"pareto_{profile}")
 
-
-# ── Per profile: every scenario at a glance ─────────────────────────────────
 
 def plot_summary(profile, metric):
     """Mean RMS over seeds (hollow = no fit) with a ±1 std bar."""
@@ -264,6 +143,7 @@ def plot_summary(profile, metric):
     ax.set_ylim(bottom = 0)
     ax.set_xticks(range(len(SCENARIOS)), SCENARIOS.values())
     finish(fig, (f"summary-{slug(metric)}_{profile}",), VARIANTS, dots = True)
+
 
 # ── Per profile and scenario ────────────────────────────────────────────────
 
@@ -353,7 +233,7 @@ def plot_trust(profile, scenario, seed):
 # ── Main ────────────────────────────────────────────────────────────────────
 
 PLOTS = {   # name: (short flag, help)
-    "pareto":  ("-P", "Pareto charts and fronts, one per profile"),
+    "pareto":  ("-P", "blind vs corrected RMS, every scenario, one per profile"),
     "summary": ("-S", "blind / corrected RMS per scenario, one per profile"),
     "errors":  ("-E", "blind and corrected axes over time"),
     "euler":   ("-R", "roll, pitch and yaw errors over time"),
@@ -364,16 +244,20 @@ PLOTS = {   # name: (short flag, help)
 
 
 def chosen():
-    """The plot families asked for on the command line."""
+    """The plot families asked for on the command line (and the font sizes)."""
     parser = argparse.ArgumentParser(description = "AACF ablation plots -> plots/ablations/")
+    parser.add_argument("-c", "--config", default = "fonts.json", metavar = "FILE",
+                        help = 'font sizes (pt) as JSON: {"labels": 8, "legend": 7, "ticks": 7}; '
+                               "a missing file keeps these defaults (default: %(default)s)")
     parser.add_argument("-A", "--all", action = "store_true", help = "every plot below")
-    for family, (flag, text) in PLOTS.items():
-        parser.add_argument(flag, f"--{family}", action = "store_true", help = text)
+    for plot, (flag, text) in PLOTS.items():
+        parser.add_argument(flag, f"--{plot}", action = "store_true", help = text)
     args = parser.parse_args()
-    picked = {family for family in PLOTS if args.all or getattr(args, family)}
+    picked = {plot for plot in PLOTS if args.all or getattr(args, plot)}
     if not picked:
         parser.print_help()
         raise SystemExit(1)
+    fonts(args.config)
     return picked
 
 
@@ -408,6 +292,3 @@ if __name__ == "__main__":
                 diagnostics.cache_clear()
         if "pareto" in plots:
             plot_pareto(profile)
-            plot_front(profile)
-            plot_front(profile, everyone = True)
-            plot_pareto_front(profile)
