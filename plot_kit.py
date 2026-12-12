@@ -24,23 +24,28 @@ POINTS = 4000                           # max points drawn per time-series line
 # (and fit vs no fit) is told apart by line style / hollow markers.
 # Maths in any text: single dollars in a raw string, e.g. r"$\tau = 1$".
 STYLE = {   # label: display name, colour, line style
-    "aacf":                   dict(name = "AACF",                    color = "#257de0", ls = "-"),
-    "aacf-no-fit":            dict(name = "AACF, no fit",            color = "#257de0", ls = "--"),
-    "aacf-trust-1":           dict(name = r"AACF, $\tau = 1$",         color = "#f47230", ls = "-"),
-    "aacf-trust-1-no-fit":    dict(name = r"AACF, $\tau = 1$, no fit", color = "#f47230", ls = "--"),
-    "aacf-gate":              dict(name = "AACF, gate",              color = "#00b894", ls = "-"),
-    "aacf-gate-no-fit":       dict(name = "AACF, gate, no fit",      color = "#00b894", ls = "--"),
-    "mahony":                 dict(name = "Mahony",                  color = "#f2a600", ls = "-"),
-    "mahony-adaptive":        dict(name = "Mahony, adaptive",        color = "#f2a600", ls = "--"),
-    "mahony-no-acc":          dict(name = "Mahony, gyro + mag",      color = "#f2a600", ls = ":"),
-    "mahony-no-mag":          dict(name = "Mahony, gyro + accel",    color = "#f2a600", ls = "-."),
-    "ekf":                    dict(name = "EKF",                     color = "#ee7fac", ls = "-"),
-    "ekf-adaptive":           dict(name = "EKF, adaptive",           color = "#ee7fac", ls = "--"),
-    "madgwick":               dict(name = "Madgwick",                color = "#008a17", ls = "-"),
-    "madgwick-adaptive":      dict(name = "Madgwick, adaptive",      color = "#008a17", ls = "--"),
-    "complementary":          dict(name = "Complementary",           color = "#6a4ce2", ls = "-"),
-    "complementary-adaptive": dict(name = "Complementary, adaptive", color = "#6a4ce2", ls = "--"),
-    "saam":                   dict(name = "SAAM",                    color = "#ec4647", ls = "-"),
+    "aacf":                   dict(name = "AACF",                      color = "#257de0", ls = "-"),
+    "aacf-no-fit":            dict(name = "AACF, no fit",              color = "#257de0", ls = "--"),
+    "aacf-trust-1":           dict(name = r"AACF, $\tau = 1$",         color = "#164e9a", ls = "-"),
+    "aacf-trust-1-no-fit":    dict(name = r"AACF, $\tau = 1$, no fit", color = "#164e9a", ls = "--"),
+    "aacf-gate":              dict(name = "AACF, gate",                color = "#4cb7fe", ls = "-"),
+    "aacf-gate-no-fit":       dict(name = "AACF, gate, no fit",        color = "#4cb7fe", ls = "--"),
+
+    "mahony":                 dict(name = "Mahony",                    color = "#f96731", ls = "-"),
+    "mahony-adaptive":        dict(name = "Mahony, adaptive",          color = "#f96731", ls = "--"),
+    "mahony-no-acc":          dict(name = "Mahony, gyro + mag",        color = "#ffb703", ls = "-"),
+    "mahony-no-mag":          dict(name = "Mahony, gyro + accel",      color = "#ffb703", ls = "--"),
+
+    "ekf":                    dict(name = "EKF",                       color = "#d33d8a", ls = "-"),
+    "ekf-adaptive":           dict(name = "EKF, adaptive",             color = "#d33d8a", ls = "--"),
+
+    "madgwick":               dict(name = "Madgwick",                  color = "#2fa516", ls = "-"),
+    "madgwick-adaptive":      dict(name = "Madgwick, adaptive",        color = "#2fa516", ls = "--"),
+
+    "complementary":          dict(name = "Complementary",             color = "#672ed3", ls = "-"),
+    "complementary-adaptive": dict(name = "Complementary, adaptive",   color = "#672ed3", ls = "--"),
+
+    "saam":                   dict(name = "SAAM",                      color = "#00bba2", ls = "-"),
 }
 COLORS = {   # everything that is not a filter
     "text":        "#191919",       # labels, ticks text
