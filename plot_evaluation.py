@@ -1,11 +1,15 @@
-"""AACF vs every baseline -> plots/evaluation/, one panel per file.
+"""AACF vs every baseline -> plots/evaluation/, one panel per file, plus
+combined figures (stacked panels, shared axis, one legend).
 
     pareto_<profile>.pdf                        blind vs corrected, every filter and scenario
     summary-<blind-axis|corrected-axes>_<paper|adaptive>_<profile>.pdf    RMS per scenario
+    summary_<paper|adaptive>_<profile>.pdf      combined: both summaries
     <profile>/<scenario>/
         blind-axis_<paper|adaptive>.pdf         error over time
         corrected-axes_<paper|adaptive>.pdf
+        axes_<paper|adaptive>.pdf               combined: blind + corrected
         roll_<…>.pdf, pitch_<…>.pdf, yaw_<…>.pdf   (no title)
+        euler_<paper|adaptive>.pdf              combined: roll + pitch + yaw
 
 Groups: AACF (and AACF, gate) against the baselines as published (paper)
 or with adaptive accelerometer trust (adaptive).
@@ -17,8 +21,8 @@ Single runs use the median seed (by aacf total RMS).
 
 Usage:  python plot_evaluation.py -A            every plot
         python plot_evaluation.py -P -S         Pareto chart and summaries only
-        python plot_evaluation.py -h            all options
         python plot_evaluation.py -P -c doc.json   with the font sizes in doc.json
+        python plot_evaluation.py -h            all options
 """
 import argparse
 
@@ -33,15 +37,17 @@ OUT = "evaluation"
 GROUPS = {"paper":    ["aacf", "aacf-gate", "mahony", "ekf", "madgwick", "complementary", "saam"],
           "adaptive": ["aacf", "aacf-gate", "mahony-adaptive", "ekf-adaptive",
                        "madgwick-adaptive", "complementary-adaptive"]}
-LABELS = ["aacf", "aacf-gate", "mahony", "mahony-adaptive", "ekf", "ekf-adaptive",   # Pareto:
-          "madgwick", "madgwick-adaptive", "complementary", "complementary-adaptive",  # paper /
-          "saam"]                                                                      # adaptive pairs
+LABELS = ["aacf", "aacf-gate", "mahony", "mahony-adaptive", "ekf", "ekf-adaptive",   # legend
+          "madgwick", "madgwick-adaptive", "complementary", "complementary-adaptive",  # order:
+          "saam"]                                                                      # pairs
 METRICS = {"Blind Axis": "blind_axis", "Corrected Axes": "corrected_axes"}
 ALTERNATIVES = {"": {}, "_seeds": {"spread": True}}
 FADED = 0.35                        # Pareto: opacity of the filters that do not win
 WIDE_MASK = 75.0                    # deg of |pitch| hidden by the _wide-mask plots
+SPACING = 0.11                      # summary: gap between the filters of one scenario
 TIME = "Time Since Start (s)"
 HEIGHT = 2.2                        # in, one time-series panel
+ROW = 1.6                           # in, one panel of a combined figure
 DEG = np.degrees
 
 
@@ -64,23 +70,52 @@ def finish(fig, parts, labels = (), dots = False):
     save(fig, OUT, *parts)
 
 
-def timeseries(profile, scenario, seed, labels, fetch, ylabel, out,
-               spread = False, zero = False, bottom = None):
-    """One panel: fetch(seed, label) for each filter, over time."""
-    labels = present(labels, profile, scenario, seed)
+def row(labels, fetch, ylabel, out, zero = False, bottom = None, top = None):
+    """One time-series panel: fetch(seed, label) for each filter, saved alone as `out`."""
+    return dict(labels = labels, fetch = fetch, ylabel = ylabel, out = out,
+                zero = zero, bottom = bottom, top = top)
+
+
+def panel(ax, profile, scenario, seed, spec, spread = False):
+    """Draw one row() on ax; returns the labels drawn."""
+    labels = present(spec["labels"], profile, scenario, seed)
     t = series("aacf", profile, scenario, seed, "t")
-    fig, ax = plt.subplots(figsize = (WIDTH, HEIGHT))
     for label in labels:
-        y = (np.array([fetch(k, label) for k in seeds(label, profile, scenario)])
-             if spread else fetch(seed, label))
+        y = (np.array([spec["fetch"](k, label) for k in seeds(label, profile, scenario)])
+             if spread else spec["fetch"](seed, label))
         draw(ax, t, y, label)
     disturbances(ax, windows(profile, scenario, seed))
-    if zero:
+    if spec["zero"]:
         ax.axhline(0, color = COLORS["zero"], lw = 0.6)
-    ax.set_ylim(bottom = bottom)
-    ax.set_ylabel(ylabel)
+    ax.set_ylim(spec["bottom"], spec["top"])
+    ax.set_ylabel(spec["ylabel"])
+    return labels
+
+
+def timeseries(profile, scenario, seed, spec, spread = False):
+    """One row() in its own file."""
+    fig, ax = plt.subplots(figsize = (WIDTH, HEIGHT))
+    labels = panel(ax, profile, scenario, seed, spec, spread)
     ax.set_xlabel(TIME)
-    finish(fig, (profile, scenario, out), labels)
+    finish(fig, (profile, scenario, spec["out"]), labels)
+
+
+def stacked(profile, scenario, seed, specs, out, spread = False):
+    """Rows stacked in one file: shared time axis, one legend."""
+    fig, axes = plt.subplots(len(specs), 1, sharex = True, figsize = (WIDTH, ROW * len(specs)))
+    drawn = set()
+    for ax, spec in zip(axes, specs):
+        drawn.update(panel(ax, profile, scenario, seed, spec, spread))
+    axes[-1].set_xlabel(TIME)
+    fig.align_ylabels(axes)
+    finish(fig, (profile, scenario, out), [k for k in LABELS if k in drawn])
+
+
+def both(profile, scenario, seed, specs, out, spread = False):
+    """Each row in its own file, and all of them stacked in `out`."""
+    for spec in specs:
+        timeseries(profile, scenario, seed, spec, spread)
+    stacked(profile, scenario, seed, specs, out, spread)
 
 
 # ── Per profile: every scenario at a glance ─────────────────────────────────
@@ -120,11 +155,10 @@ def plot_pareto(profile):
     save(fig, OUT, f"pareto_{profile}")
 
 
-def plot_summary(profile, metric, group):
-    """Mean RMS over seeds (hollow = adaptive) with a ±1 std bar."""
+def summary(ax, profile, metric, group):
+    """Mean RMS over seeds (hollow = adaptive) with a ±1 std bar, per scenario."""
     labels = GROUPS[group]
-    fig, ax = plt.subplots(figsize = (WIDTH, 2.4))
-    offsets = (np.arange(len(labels)) - (len(labels) - 1) / 2) * 0.11
+    offsets = (np.arange(len(labels)) - (len(labels) - 1) / 2) * SPACING
     for i, scenario in enumerate(SCENARIOS):
         for dx, label in zip(offsets, labels):
             v = [report(label, profile, scenario, s)[METRICS[metric]]["rms"]
@@ -139,7 +173,19 @@ def plot_summary(profile, metric, group):
     ax.set_ylabel(f"{metric} RMS (°)")
     ax.set_ylim(bottom = 0)
     ax.set_xticks(range(len(SCENARIOS)), SCENARIOS.values())
-    finish(fig, (f"summary-{slug(metric)}_{group}_{profile}",), labels, dots = True)
+
+
+def plot_summary(profile, group, metrics = tuple(METRICS)):
+    """Each metric in its own file, and all of them stacked in summary_<group>_<profile>."""
+    for metric in metrics:
+        fig, ax = plt.subplots(figsize = (WIDTH, 2.4))
+        summary(ax, profile, metric, group)
+        finish(fig, (f"summary-{slug(metric)}_{group}_{profile}",), GROUPS[group], dots = True)
+    fig, axes = plt.subplots(len(metrics), 1, sharex = True, figsize = (WIDTH, 2.0 * len(metrics)))
+    for ax, metric in zip(axes, metrics):
+        summary(ax, profile, metric, group)
+    fig.align_ylabels(axes)
+    finish(fig, (f"summary_{group}_{profile}",), GROUPS[group], dots = True)
 
 
 # ── Per profile and scenario ────────────────────────────────────────────────
@@ -147,14 +193,17 @@ def plot_summary(profile, metric, group):
 def plot_errors(profile, scenario, seed, group, suffix, spread = False):
     blind = lambda k, l: DEG(np.unwrap(series(l, profile, scenario, k, "blind")))
     corrected = lambda k, l: DEG(series(l, profile, scenario, k, "corrected"))
-    timeseries(profile, scenario, seed, GROUPS[group], blind, "Blind Axis (°)",
-               f"blind-axis_{group}{suffix}", spread, zero = True)
-    timeseries(profile, scenario, seed, GROUPS[group], corrected, "Corrected Axes (°)",
-               f"corrected-axes_{group}{suffix}", spread, bottom = 0)
+    both(profile, scenario, seed,
+         [row(GROUPS[group], blind, "Blind Axis (°)", f"blind-axis_{group}{suffix}", zero = True),
+          row(GROUPS[group], corrected, "Corrected Axes (°)", f"corrected-axes_{group}{suffix}",
+              bottom = 0)],
+         f"axes_{group}{suffix}", spread)
 
 
 def plot_euler(profile, scenario, seed, group, suffix, spread = False, wide = False):
-    """One file per axis, no title; samples near gimbal lock left out."""
+    """One file per axis (no title) and all three stacked; samples near
+    gimbal lock left out."""
+    specs = []
     for column, axis in enumerate(("Roll", "Pitch", "Yaw")):
         def fetch(k, label, column = column):
             error = DEG(series(label, profile, scenario, k, "euler")[:, column])
@@ -162,8 +211,9 @@ def plot_euler(profile, scenario, seed, group, suffix, spread = False, wide = Fa
             if wide:
                 hidden |= np.abs(true_pitch(profile, scenario, k)) > np.radians(WIDE_MASK)
             return np.where(hidden, np.nan, error)
-        timeseries(profile, scenario, seed, GROUPS[group], fetch, f"{axis} Error (°)",
-                   f"{axis.lower()}_{group}{suffix}", spread, zero = True)
+        specs.append(row(GROUPS[group], fetch, f"{axis} Error (°)",
+                         f"{axis.lower()}_{group}{suffix}", zero = True))
+    both(profile, scenario, seed, specs, f"euler_{group}{suffix}", spread)
 
 
 # ── Main ────────────────────────────────────────────────────────────────────
@@ -199,9 +249,8 @@ if __name__ == "__main__":
     profiles = [p for p in PROFILES if any(seeds("aacf", p, s) for s in SCENARIOS)]
     for profile in profiles:
         if "summary" in plots:
-            for metric in METRICS:
-                for group in GROUPS:
-                    plot_summary(profile, metric, group)
+            for group in GROUPS:
+                plot_summary(profile, group)
         if plots & {"errors", "euler"}:
             for scenario in SCENARIOS:
                 if not seeds("aacf", profile, scenario):

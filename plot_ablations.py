@@ -1,16 +1,22 @@
-"""AACF ablation plots -> plots/ablations/, one panel per file.
+"""AACF ablation plots -> plots/ablations/, one panel per file, plus combined
+figures (stacked panels, shared time axis, one legend).
 
     pareto_<profile>.pdf                        blind vs corrected, every scenario
     summary-<blind-axis|corrected-axes>_<profile>.pdf    RMS per scenario
+    summary_<profile>.pdf                       combined: both summaries
     <profile>/<scenario>/
         blind-axis_<fit|no-fit>.pdf             error over time
         corrected-axes_<fit|no-fit>.pdf
+        axes_<fit|no-fit>.pdf                   combined: blind + corrected
         roll_<…>.pdf, pitch_<…>.pdf, yaw_<…>.pdf   (no title)
+        euler_<fit|no-fit>.pdf                  combined: roll + pitch + yaw
         confidence_<fit|no-fit>.pdf             offset confidence kappa
         bias-error_<fit|no-fit>.pdf             gate vs no gate
+        gate_<fit|no-fit>.pdf                   combined: confidence + bias error
         offset-error.pdf                        |fitted - true offset|
         trust.pdf, relative-error.pdf           1 s moving median over faint raw
         exact_trust.pdf, exact_relative-error.pdf   raw only
+        trust-checks.pdf                        combined: trust + relative error (smoothed)
         total-error.pdf                         AACF vs tau = 1
 
 Alternatives that change ONE thing, to compare:
@@ -20,8 +26,8 @@ Single runs use each pair's median seed (by aacf total RMS).
 
 Usage:  python plot_ablation.py -A            every plot
         python plot_ablation.py -P -S         Pareto chart and summaries only
-        python plot_ablation.py -h            all options
         python plot_ablation.py -P -c doc.json   with the font sizes in doc.json
+        python plot_ablation.py -h            all options
 """
 import argparse
 
@@ -45,6 +51,7 @@ FADED = 0.35                        # Pareto: opacity of the variants that do no
 WIDE_MASK = 75.0                    # deg of |pitch| hidden by the _wide-mask plots
 TIME = "Time Since Start (s)"
 HEIGHT = 2.2                        # in, one time-series panel
+ROW = 1.6                           # in, one panel of a combined figure
 DEG = np.degrees
 
 
@@ -67,23 +74,52 @@ def finish(fig, parts, labels = (), entries = (), dots = False):
     save(fig, OUT, *parts)
 
 
-def timeseries(profile, scenario, seed, labels, fetch, ylabel, out,
-               spread = False, zero = False, bottom = None, top = None):
-    """One panel: fetch(seed, label) for each filter, over time."""
-    labels = present(labels, profile, scenario, seed)
+def row(labels, fetch, ylabel, out, zero = False, bottom = None, top = None):
+    """One time-series panel: fetch(seed, label) for each filter, saved alone as `out`."""
+    return dict(labels = labels, fetch = fetch, ylabel = ylabel, out = out,
+                zero = zero, bottom = bottom, top = top)
+
+
+def panel(ax, profile, scenario, seed, spec, spread = False):
+    """Draw one row() on ax; returns the labels drawn."""
+    labels = present(spec["labels"], profile, scenario, seed)
     t = series("aacf", profile, scenario, seed, "t")
-    fig, ax = plt.subplots(figsize = (WIDTH, HEIGHT))
     for label in labels:
-        y = (np.array([fetch(k, label) for k in seeds(label, profile, scenario)])
-             if spread else fetch(seed, label))
+        y = (np.array([spec["fetch"](k, label) for k in seeds(label, profile, scenario)])
+             if spread else spec["fetch"](seed, label))
         draw(ax, t, y, label)
     disturbances(ax, windows(profile, scenario, seed))
-    if zero:
+    if spec["zero"]:
         ax.axhline(0, color = COLORS["zero"], lw = 0.6)
-    ax.set_ylim(bottom, top)
-    ax.set_ylabel(ylabel)
+    ax.set_ylim(spec["bottom"], spec["top"])
+    ax.set_ylabel(spec["ylabel"])
+    return labels
+
+
+def timeseries(profile, scenario, seed, spec, spread = False):
+    """One row() in its own file."""
+    fig, ax = plt.subplots(figsize = (WIDTH, HEIGHT))
+    labels = panel(ax, profile, scenario, seed, spec, spread)
     ax.set_xlabel(TIME)
-    finish(fig, (profile, scenario, out), labels)
+    finish(fig, (profile, scenario, spec["out"]), labels)
+
+
+def stacked(profile, scenario, seed, specs, out, spread = False):
+    """Rows stacked in one file: shared time axis, one legend."""
+    fig, axes = plt.subplots(len(specs), 1, sharex = True, figsize = (WIDTH, ROW * len(specs)))
+    drawn = set()
+    for ax, spec in zip(axes, specs):
+        drawn.update(panel(ax, profile, scenario, seed, spec, spread))
+    axes[-1].set_xlabel(TIME)
+    fig.align_ylabels(axes)
+    finish(fig, (profile, scenario, out), [k for k in VARIANTS if k in drawn])
+
+
+def both(profile, scenario, seed, specs, out, spread = False):
+    """Each row in its own file, and all of them stacked in `out`."""
+    for spec in specs:
+        timeseries(profile, scenario, seed, spec, spread)
+    stacked(profile, scenario, seed, specs, out, spread)
 
 
 # ── Per profile: every scenario at a glance ─────────────────────────────────
@@ -124,9 +160,8 @@ def plot_pareto(profile):
     save(fig, OUT, f"pareto_{profile}")
 
 
-def plot_summary(profile, metric):
-    """Mean RMS over seeds (hollow = no fit) with a ±1 std bar."""
-    fig, ax = plt.subplots(figsize = (WIDTH, 2.4))
+def summary(ax, profile, metric):
+    """Mean RMS over seeds (hollow = no fit) with a ±1 std bar, per scenario."""
     offsets = (np.arange(len(VARIANTS)) - (len(VARIANTS) - 1) / 2) * 0.13
     for i, scenario in enumerate(SCENARIOS):
         for dx, label in zip(offsets, VARIANTS):
@@ -142,7 +177,19 @@ def plot_summary(profile, metric):
     ax.set_ylabel(f"{metric} RMS (°)")
     ax.set_ylim(bottom = 0)
     ax.set_xticks(range(len(SCENARIOS)), SCENARIOS.values())
-    finish(fig, (f"summary-{slug(metric)}_{profile}",), VARIANTS, dots = True)
+
+
+def plot_summary(profile, metrics = ("Blind Axis", "Corrected Axes")):
+    """Each metric in its own file, and all of them stacked in summary_<profile>."""
+    for metric in metrics:
+        fig, ax = plt.subplots(figsize = (WIDTH, 2.4))
+        summary(ax, profile, metric)
+        finish(fig, (f"summary-{slug(metric)}_{profile}",), VARIANTS, dots = True)
+    fig, axes = plt.subplots(len(metrics), 1, sharex = True, figsize = (WIDTH, 2.0 * len(metrics)))
+    for ax, metric in zip(axes, metrics):
+        summary(ax, profile, metric)
+    fig.align_ylabels(axes)
+    finish(fig, (f"summary_{profile}",), VARIANTS, dots = True)
 
 
 # ── Per profile and scenario ────────────────────────────────────────────────
@@ -150,14 +197,17 @@ def plot_summary(profile, metric):
 def plot_errors(profile, scenario, seed, group, suffix, spread = False):
     blind = lambda k, l: DEG(np.unwrap(series(l, profile, scenario, k, "blind")))
     corrected = lambda k, l: DEG(series(l, profile, scenario, k, "corrected"))
-    timeseries(profile, scenario, seed, GROUPS[group], blind, "Blind Axis (°)",
-               f"blind-axis_{group}{suffix}", spread, zero = True)
-    timeseries(profile, scenario, seed, GROUPS[group], corrected, "Corrected Axes (°)",
-               f"corrected-axes_{group}{suffix}", spread, bottom = 0)
+    both(profile, scenario, seed,
+         [row(GROUPS[group], blind, "Blind Axis (°)", f"blind-axis_{group}{suffix}", zero = True),
+          row(GROUPS[group], corrected, "Corrected Axes (°)", f"corrected-axes_{group}{suffix}",
+              bottom = 0)],
+         f"axes_{group}{suffix}", spread)
 
 
 def plot_euler(profile, scenario, seed, group, suffix, spread = False, wide = False):
-    """One file per axis, no title; samples near gimbal lock left out."""
+    """One file per axis (no title) and all three stacked; samples near
+    gimbal lock left out."""
+    specs = []
     for column, axis in enumerate(("Roll", "Pitch", "Yaw")):
         def fetch(k, label, column = column):
             error = DEG(series(label, profile, scenario, k, "euler")[:, column])
@@ -165,8 +215,9 @@ def plot_euler(profile, scenario, seed, group, suffix, spread = False, wide = Fa
             if wide:
                 hidden |= np.abs(true_pitch(profile, scenario, k)) > np.radians(WIDE_MASK)
             return np.where(hidden, np.nan, error)
-        timeseries(profile, scenario, seed, GROUPS[group], fetch, f"{axis} Error (°)",
-                   f"{axis.lower()}_{group}{suffix}", spread, zero = True)
+        specs.append(row(GROUPS[group], fetch, f"{axis} Error (°)",
+                         f"{axis.lower()}_{group}{suffix}", zero = True))
+    both(profile, scenario, seed, specs, f"euler_{group}{suffix}", spread)
 
 
 def plot_gate(profile, scenario, seed, group, suffix, spread = False):
@@ -174,23 +225,25 @@ def plot_gate(profile, scenario, seed, group, suffix, spread = False):
     kappa = lambda k, l: diagnostics(l, profile, scenario, k)["kappa"]
     bias = lambda k, l: DEG(np.linalg.norm(series(l, profile, scenario, k, "bias_error"), axis = 1))
     gated = [k for k in GATES[group] if "gate" in k]
-    timeseries(profile, scenario, seed, gated, kappa, r"Confidence $\kappa$",
-               f"confidence_{group}{suffix}", spread, bottom = 0, top = 1.05)
-    timeseries(profile, scenario, seed, GATES[group], bias, "Bias Error (°/s)",
-               f"bias-error_{group}{suffix}", spread, bottom = 0)
+    both(profile, scenario, seed,
+         [row(gated, kappa, r"Confidence $\kappa$", f"confidence_{group}{suffix}", bottom = 0, top = 1.05),
+          row(GATES[group], bias, "Bias Error (°/s)", f"bias-error_{group}{suffix}", bottom = 0)],
+         f"gate_{group}{suffix}", spread)
 
 
 def plot_offset_error(profile, scenario, seed, suffix, spread = False):
     """|fitted - true offset| (µT): what the hard-iron fit buys."""
     error = lambda k, l: np.linalg.norm(
         diagnostics(l, profile, scenario, k)["c_hat"] - true_offset(profile, scenario, k), axis = 1)
-    timeseries(profile, scenario, seed, ["aacf", "aacf-no-fit"], error, "Offset Error (µT)",
-               f"offset-error{suffix}", spread, bottom = 0)
+    timeseries(profile, scenario, seed,
+               row(["aacf", "aacf-no-fit"], error, "Offset Error (µT)", f"offset-error{suffix}", bottom = 0),
+               spread)
 
 
 def plot_trust(profile, scenario, seed):
-    """Trust tau and its two checks (smoothed, and exact_*: raw), and the
-    total error with and without trust."""
+    """Trust tau and its two checks (smoothed, and exact_*: raw), both
+    smoothed ones stacked in trust-checks, and the total error with and
+    without trust."""
     d = diagnostics("aacf", profile, scenario, seed)
     params = report("aacf", profile, scenario, seed)["params"]
     second = round(1.0 / (d["t"][1] - d["t"][0]))                # samples in 1 s
@@ -203,16 +256,14 @@ def plot_trust(profile, scenario, seed):
             y = smooth(y, second)
         ax.plot(*thin(d["t"], y), color = colour)
 
-    for prefix, smoothed in (("", True), ("exact_", False)):
-        fig, ax = plt.subplots(figsize = (WIDTH, HEIGHT))
+    def trust(ax, smoothed):
         trace(ax, d["tau"], COLORS["tau"], smoothed)
         disturbances(ax, windows(profile, scenario, seed))
         ax.set_ylim(0, 1.05)
         ax.set_ylabel(r"Trust $\tau$")
-        ax.set_xlabel(TIME)
-        finish(fig, (profile, scenario, f"{prefix}trust"))
 
-        fig, ax = plt.subplots(figsize = (WIDTH, HEIGHT))
+    def relative(ax, smoothed):
+        """The two checks against their tolerances; returns the legend entries."""
         entries = []
         for key, tolerance, check, limit in checks:
             trace(ax, d[key], COLORS[key], smoothed)
@@ -222,12 +273,29 @@ def plot_trust(profile, scenario, seed):
         disturbances(ax, windows(profile, scenario, seed))
         ax.set_yscale("log")
         ax.set_ylabel("Relative Error")
+        return entries
+
+    for prefix, smoothed in (("", True), ("exact_", False)):
+        fig, ax = plt.subplots(figsize = (WIDTH, HEIGHT))
+        trust(ax, smoothed)
+        ax.set_xlabel(TIME)
+        finish(fig, (profile, scenario, f"{prefix}trust"))
+
+        fig, ax = plt.subplots(figsize = (WIDTH, HEIGHT))
+        entries = relative(ax, smoothed)
         ax.set_xlabel(TIME)
         finish(fig, (profile, scenario, f"{prefix}relative-error"), entries = entries)
 
+    fig, (top, bottom) = plt.subplots(2, 1, sharex = True, figsize = (WIDTH, 2 * ROW))
+    trust(top, True)
+    entries = relative(bottom, True)
+    bottom.set_xlabel(TIME)
+    fig.align_ylabels((top, bottom))
+    finish(fig, (profile, scenario, "trust-checks"), entries = entries)
+
     total = lambda k, l: DEG(series(l, profile, scenario, k, "total"))
-    timeseries(profile, scenario, seed, ["aacf", "aacf-trust-1"], total, "Total Error (°)",
-               "total-error", bottom = 0)
+    timeseries(profile, scenario, seed,
+               row(["aacf", "aacf-trust-1"], total, "Total Error (°)", "total-error", bottom = 0))
 
 
 # ── Main ────────────────────────────────────────────────────────────────────
@@ -266,8 +334,7 @@ if __name__ == "__main__":
     profiles = [p for p in PROFILES if any(seeds("aacf", p, s) for s in SCENARIOS)]
     for profile in profiles:
         if "summary" in plots:
-            for metric in ("Blind Axis", "Corrected Axes"):
-                plot_summary(profile, metric)
+            plot_summary(profile)
         if plots & {"errors", "euler", "gate", "offset", "trust"}:
             for scenario in SCENARIOS:
                 if not seeds("aacf", profile, scenario):
