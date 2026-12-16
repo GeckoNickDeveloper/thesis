@@ -182,7 +182,7 @@ def plot_summary(profile, metrics = tuple(METRICS)):
 # ── Per profile and scenario ────────────────────────────────────────────────
 
 def plot_errors(profile, scenario, seed, suffix, spread = False):
-    blind = lambda k, l: DEG(np.unwrap(series(l, profile, scenario, k, "blind")))
+    blind = lambda k, l: DEG((series(l, profile, scenario, k, "blind") + np.pi) % (2 * np.pi) - np.pi)
     corrected = lambda k, l: DEG(series(l, profile, scenario, k, "corrected"))
     both(profile, scenario, seed,
          [row(LABELS, blind, "Blind Axis (°)", f"blind-axis{suffix}", zero = True),
