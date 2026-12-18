@@ -30,7 +30,7 @@ from plot_kit import (COLORS, FAMILIES, HATCH, PROFILES, SCENARIOS, STYLE, WIDTH
                       report, save, seeds, series, true_pitch)
 
 OUT = "comparison"
-LABELS = ["aacf", "aacf-gate", "mahony", "mahony-adaptive", "mahony-no-acc", "mahony-no-mag"]
+LABELS = ["aacf", "aacf-gate", "mahony", "mahony-adaptive", "mahony-no-acc", "mahony-no-mag", "gyro-only"]
 METRICS = {"Blind Axis": "blind_axis", "Corrected Axes": "corrected_axes"}
 ALTERNATIVES = {"": {}, "_seeds": {"spread": True}}
 FADED = 0.35                        # Pareto: opacity of the filters that do not win

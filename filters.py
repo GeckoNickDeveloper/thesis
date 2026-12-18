@@ -193,8 +193,14 @@ class AACF(Filter):
         self.dt_m += dt
 
         # 3. Sample clearance, eqs. (11)-(14)
+        if mag is None or not np.isfinite(mag).all() or not mag.any():
+            self._record(np.nan, np.nan, np.nan, self.log["kappa"][-1])
+            return self.output()                            # skipped: trust held
         m = self.cal.W @ mag
         m_t = m - self.c
+        if np.linalg.norm(m_t) < 0.01 * self.r0:
+            self._record(np.nan, np.nan, np.nan, self.log["kappa"][-1])
+            return self.output()
         if (not np.isfinite(mag).all() or not mag.any()
                 or np.linalg.norm(m_t) < 0.01 * self.r0):
             self._record(np.nan, np.nan, np.nan, self.log["kappa"][-1])
@@ -395,7 +401,7 @@ class Complementary(Filter):
         return world @ body.T
 
     def update(self, dt, accel, gyro, mag):
-        self.q = unit(qmul(self.q, qrv(gyro * dt)))                     # predict
+        self.q = unit(qmul(self.q, qrv((gyro - self.beta) * dt)))      # predict
         q_meas = qfrom(self.triad(accel, self.calibrate(mag)))
         pull = qlog(qmul(qconj(self.q), q_meas))                        # correct
         gain = min(self.k * dt, 1.0) * self.accel_weight(accel)

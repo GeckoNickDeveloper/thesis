@@ -46,6 +46,8 @@ STYLE = {   # label: display name, colour, line style
     "complementary-adaptive": dict(name = "Complementary, adaptive",   color = "#672ed3", ls = "--"),
 
     "saam":                   dict(name = "SAAM",                      color = "#00bba2", ls = "-"),
+
+    "gyro-only":              dict(name = "Gyro only",                 color = "#7f7f7f", ls = "-"),
 }
 COLORS = {   # everything that is not a filter
     "text":        "#191919",       # labels, ticks text

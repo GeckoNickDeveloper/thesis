@@ -16,17 +16,35 @@ from filters import (AACF, EKF, SAAM, Calibration, Complementary, Madgwick,
 BETA_MAX = np.deg2rad(10.0)      # rad/s, when the profile declares no bias_limit
 INIT_ERROR = 0.25                # init errors: this fraction of the sample noise
 P0_ATTITUDE = 1e-3               # rad, EKF: the warm start is the truth
+BETA_MADGWICK = 0.041            # rad/s, Madgwick (2010), MARG experiments
 
 S_ACC = 0.1                      # adaptive accel trust: half at |a| = 1.1 g
 SIGMA_EXT = 0.5                  # m/s², EKF-adaptive: expected linear accel
 SIGMA_MAG_EXT = 5.0              # µT, EKF-adaptive: expected magnetic error
 
-# ── Profile ─────────────────────────────────────────────────────────────────
+
+def noise_density(sensor, kind):
+    """A noise process's density as declared (0 if absent)."""
+    noises = [sensor["noise"]] if "noise" in sensor else sensor["noises"]
+    return next((n["density"] for n in noises if n["kind"] == kind), 0.0)
+
 
 def white_density(sensor):
-    """The sensor's white-noise density (0 if it declares none)."""
-    noises = [sensor["noise"]] if "noise" in sensor else sensor["noises"]
-    return next((n["density"] for n in noises if n["kind"] == "white"), 0.0)
+    return noise_density(sensor, "white")
+
+
+def two_sided(density):
+    """emendo densities are one-sided (sigma = d sqrt(f/2)); the continuous-time
+    (IEEE) density the filters' formulas assume is d / sqrt(2)."""
+    return density / np.sqrt(2)
+
+
+# ── Profile ─────────────────────────────────────────────────────────────────
+
+# def white_density(sensor):
+#     """The sensor's white-noise density (0 if it declares none)."""
+#     noises = [sensor["noise"]] if "noise" in sensor else sensor["noises"]
+#     return next((n["density"] for n in noises if n["kind"] == "white"), 0.0)
 
 
 def rate(profile, sensor):
@@ -64,11 +82,17 @@ def filters(run, profile, cal):
     r0 = np.linalg.norm(run.metadata["magnetic_reference"])
     g = run.metadata["gravity_magnitude"]
     s_m, s_g = sigma(profile, "magnetometer"), sigma(profile, "gyroscope")
-    drift = np.max(np.abs(gyro.get("bias_drift", [0.0])))
+    n_g = two_sided(white_density(gyro))                     # rad/s/sqrt(Hz)
+    drift = np.max(np.abs(gyro.get("bias_drift", [0.0])))    # rad/s², linear
+    duration = run.arrays["t_reference"][-1]
+    # Bias random walk for the EKF: the rate random walk K (make_profiles:
+    # brown density = K / 2pi), plus the linear drift seen as a random walk
+    # reaching the same change over the run, drift * T = sigma_b * sqrt(T)
+    rrw = 2 * np.pi * noise_density(gyro, "brown")
+    bias_walk = np.hypot(rrw, drift * np.sqrt(duration))
 
-    # AACF tuning rules (spec, Tuning); the rest at their start values
-    T_alpha = (s_m / r0) * np.sqrt(1 / rate(profile, "magnetometer")) \
-              / white_density(gyro)
+    # AACF tuning rules (spec, Tuning), two-sided gyro density
+    T_alpha = (s_m / r0) * np.sqrt(1 / rate(profile, "magnetometer")) / n_g
     T_beta = 10 * T_alpha
     aacf = dict(s_mag = 0.1, s_cons = 4 * np.sqrt(6) * s_m / r0, T_tau = 1.5,
                 T_alpha = T_alpha, T_beta = T_beta, T_c = 90.0,
@@ -77,10 +101,10 @@ def filters(run, profile, cal):
     mahony = dict(k_p = 1 / T_alpha, k_i = 1 / (T_alpha * T_beta),
                   calibration = cal)
     s_a = sigma(profile, "accelerometer")
-    ekf = dict(gyro_noise = white_density(gyro), bias_noise = drift,
+    ekf = dict(gyro_noise = n_g, bias_noise = bias_walk,
                mag_noise = s_m / r0, p0_attitude = P0_ATTITUDE,
                p0_bias = INIT_ERROR * s_g, calibration = cal)
-    madgwick = dict(beta = np.sqrt(3 / 4) * s_g, zeta = np.sqrt(3 / 4) * drift,
+    madgwick = dict(beta = BETA_MADGWICK, zeta = np.sqrt(3 / 4) * drift,
                     calibration = cal)
 
     return {
@@ -95,13 +119,13 @@ def filters(run, profile, cal):
         "mahony":              Mahony(**mahony),
         "mahony-no-acc":       Mahony(**mahony, use_accel = False),
         "mahony-no-mag":       Mahony(**mahony, use_mag = False),
+        "gyro-only":           Mahony(**mahony, use_accel = False, use_mag = False),
         # Comparison (paper) ────────────────────────────────────────
         "ekf":                 EKF(**ekf, accel_noise = s_a / g),
         "madgwick":            Madgwick(**madgwick),
         "complementary":       Complementary(k = 1 / T_alpha, calibration = cal),
         "saam":                SAAM(calibration = cal),
         # Comparison (real usage) ───────────────────────────────────
-        # "Practice" versions: adaptive accelerometer trust
         "mahony-adaptive":     Mahony(**mahony, s_acc = S_ACC),
         "madgwick-adaptive":   Madgwick(**madgwick, s_acc = S_ACC),
         "ekf-adaptive":        EKF(**{**ekf, "mag_noise": np.hypot(s_m, SIGMA_MAG_EXT) / r0},
@@ -110,7 +134,6 @@ def filters(run, profile, cal):
         "complementary-adaptive": Complementary(k = 1 / T_alpha, s_acc = S_ACC,
                                                 calibration = cal),
     }
-
 
 # ── Main ────────────────────────────────────────────────────────────────────
 
